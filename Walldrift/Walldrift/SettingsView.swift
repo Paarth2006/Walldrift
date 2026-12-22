@@ -273,6 +273,13 @@ struct GeneralTab: View {
                 Toggle("Launch at login", isOn: Binding { model.launchesAtLogin } set: { model.setLaunchesAtLogin($0) })
                 Toggle("Notify when the wallpaper changes",
                        isOn: Binding { model.notifies } set: { model.setNotifies($0) })
+                if model.notificationsBlocked {
+                    LabeledContent {
+                        Button("Open Settings…") { model.openNotificationSettings() }
+                    } label: {
+                        WarningLabel(message: "Notifications are turned off for Walldrift in System Settings.")
+                    }
+                }
             }
             Section {
                 Button("Test All 4 Switches") { Task { await model.runDryTest() } }

@@ -47,6 +47,8 @@ final class AppModel {
     }
 
     private(set) var notifies: Bool
+    /// True when notifications are on here but turned off for Walldrift in System Settings.
+    private(set) var notificationsBlocked = false
     private(set) var status = StoreStatus()
     private(set) var now = Date()
     private(set) var isSwitching = false
@@ -130,6 +132,16 @@ final class AppModel {
         now = .now
         launchesAtLogin = SMAppService.mainApp.status == .enabled
         status = await store.status()
+        await refreshNotificationPermission()
+    }
+
+    private func refreshNotificationPermission() async {
+        guard notifies else {
+            notificationsBlocked = false
+            return
+        }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationsBlocked = notifies && settings.authorizationStatus == .denied
     }
 
     /// Applies the wallpaper for the current time if a transition has passed, then waits for the next one.
@@ -281,16 +293,20 @@ final class AppModel {
     }
 
     func setNotifies(_ enabled: Bool) {
+        // Keeps the choice even if macOS blocks it, so allowing it later is enough.
+        notifies = enabled
+        defaults.set(enabled, forKey: "notifies")
         Task {
-            var allowed = enabled
-            errorMessage = nil
             if enabled {
-                allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) ?? false
-                if !allowed { errorMessage = "Allow notifications for Walldrift in System Settings > Notifications." }
+                _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
             }
-            notifies = allowed
-            defaults.set(allowed, forKey: "notifies")
+            await refreshNotificationPermission()
         }
+    }
+
+    func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)")!)
     }
 
     func openWallpaperSettings() {
