@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WalldriftCore
 
@@ -27,7 +28,7 @@ struct MenuView: View {
     // The wallpaper itself carries the color; everything around it stays neutral.
     private var hero: some View {
         VStack(alignment: .leading, spacing: 10) {
-            WallpaperThumbnail(wallpaper: model.status.active, phase: model.currentPhase, cornerRadius: 14)
+            WallpaperPreview(wallpaper: model.status.active, phase: model.currentPhase)
                 .frame(height: 132)
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -147,6 +148,45 @@ private struct PhaseButton: View {
             }
             .padding(.vertical, 6)
         }
+    }
+}
+
+/// The large preview. Apple's thumbnails are too small for it, so a frame of the video replaces
+/// the thumbnail once it's ready.
+private struct WallpaperPreview: View {
+    private static var frames: [URL: NSImage] = [:]
+
+    @Environment(AppModel.self) private var model
+    let wallpaper: Wallpaper?
+    let phase: Phase
+    @State private var loaded: URL?
+
+    private var video: URL? { wallpaper.flatMap { model.status.videos[$0] } }
+
+    var body: some View {
+        WallpaperThumbnail(wallpaper: wallpaper, phase: phase, cornerRadius: 14)
+            .overlay {
+                if let video, loaded == video, let frame = Self.frames[video] {
+                    Color.clear
+                        .overlay { Image(nsImage: frame).resizable().scaledToFill() }
+                        .clipShape(.rect(cornerRadius: 14))
+                        .accessibilityHidden(true)
+                }
+            }
+            .task(id: video) {
+                guard let video else { return }
+                if Self.frames[video] == nil { Self.frames[video] = await Self.frame(of: video) }
+                if !Task.isCancelled { loaded = video }
+            }
+    }
+
+    private static func frame(of video: URL) async -> NSImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
+        // Enough for the preview at Retina size, without keeping a 4K frame in memory.
+        generator.maximumSize = CGSize(width: 800, height: 800)
+        let time = CMTime(seconds: 2, preferredTimescale: 600)
+        guard let image = try? await generator.image(at: time).image else { return nil }
+        return NSImage(cgImage: image, size: .zero)
     }
 }
 

@@ -53,7 +53,9 @@ public enum SwitchOutcome: Equatable, Sendable {
 public struct StoreStatus: Equatable, Sendable {
     /// Nil when something outside the catalog is showing.
     public var active: Wallpaper?
-    public var downloaded: Set<Wallpaper> = []
+    /// Only fully downloaded videos.
+    public var videos: [Wallpaper: URL] = [:]
+    public var downloaded: Set<Wallpaper> { Set(videos.keys) }
     public var thumbnails: [Wallpaper: URL] = [:]
     public var backupDate: Date?
 
@@ -76,8 +78,8 @@ public actor WallpaperStore {
     public func status() -> StoreStatus {
         let ids = assetIDs()
         var status = StoreStatus()
-        status.downloaded = Set(Catalog.all.filter { isDownloaded(ids[$0]!) })
         for wallpaper in Catalog.all {
+            if isDownloaded(ids[wallpaper]!) { status.videos[wallpaper] = video(ids[wallpaper]!) }
             let file = paths.thumbnails.appending(path: "\(ids[wallpaper]!).png")
             if FileManager.default.fileExists(atPath: file.path) { status.thumbnails[wallpaper] = file }
         }
@@ -104,9 +106,10 @@ public actor WallpaperStore {
         })
     }
 
+    private func video(_ id: String) -> URL { paths.videos.appending(path: "\(id).mov") }
+
     private func isDownloaded(_ id: String) -> Bool {
-        let file = paths.videos.appending(path: "\(id).mov")
-        let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int ?? 0
+        let size = (try? FileManager.default.attributesOfItem(atPath: video(id).path))?[.size] as? Int ?? 0
         return size > 0
     }
 

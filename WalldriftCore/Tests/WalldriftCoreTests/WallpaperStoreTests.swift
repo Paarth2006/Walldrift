@@ -146,6 +146,11 @@ private extension Phase {
         await #expect(throws: WallpaperError.notDownloaded("Tahoe Night")) { try await store.apply(Phase.night.tahoe) }
         #expect(try Data(contentsOf: paths.index) == original)
         #expect(await store.status().downloaded == Set([Phase.morning, .day, .evening].map(\.tahoe)))
+        #expect(await store.status().videos[Phase.day.tahoe] == video(.day))
+
+        // An empty file is a download that never finished.
+        try Data().write(to: video(.night))
+        #expect(await store.status().videos[Phase.night.tahoe] == nil)
     }
 
     @Test(arguments: ["garbage", "unknown", "broken"])
