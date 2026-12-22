@@ -52,6 +52,7 @@ struct ScheduleTab: View {
             }
             HStack {
                 TextField("City", text: $city, prompt: Text("Enter a city"))
+                    .textFieldStyle(.roundedBorder)
                     .onSubmit(search)
                 Button("Find", action: search)
                     .disabled(city.trimmingCharacters(in: .whitespaces).isEmpty || model.isLocating)
@@ -91,7 +92,7 @@ struct ScheduleTab: View {
                     LabeledContent {
                         Text(transition.date.formatted(date: .omitted, time: .shortened)).monospacedDigit()
                     } label: {
-                        Label(transition.phase.name, systemImage: transition.phase.symbol)
+                        PhaseLabel(phase: transition.phase)
                     }
                     Slider(value: offset(transition.phase), in: -180...180) {
                         Text("\(transition.phase.name) offset")
@@ -119,7 +120,7 @@ struct ScheduleTab: View {
         Section {
             ForEach(Phase.allCases) { phase in
                 DatePicker(selection: time(phase), displayedComponents: .hourAndMinute) {
-                    Label(phase.name, systemImage: phase.symbol)
+                    PhaseLabel(phase: phase)
                 }
             }
             Button("Reset Times") { model.schedule.fixedMinutes = ScheduleSettings.defaultFixedMinutes }
@@ -132,9 +133,7 @@ struct ScheduleTab: View {
 
     @ViewBuilder private var orderWarning: some View {
         if !model.plan.isInOrder(on: model.now) {
-            Label("These times are out of order, so some wallpapers may show at odd times.",
-                  systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+            WarningLabel(message: "These times are out of order, so some wallpapers may show at odd times.")
         }
     }
 
@@ -232,13 +231,18 @@ struct WallpapersTab: View {
         let wallpaper = model.wallpaper(for: phase)
         let isDownloaded = model.status.downloaded.contains(wallpaper)
         return HStack(spacing: 12) {
-            WallpaperThumbnail(wallpaper: wallpaper, phase: phase).frame(width: 64, height: 40)
+            WallpaperThumbnail(wallpaper: wallpaper, phase: phase).frame(width: 80, height: 50)
             VStack(alignment: .leading, spacing: 2) {
                 Text(phase.name)
-                Label(isDownloaded ? "Downloaded" : "Not Downloaded",
-                      systemImage: isDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
-                    .font(.caption)
-                    .foregroundStyle(isDownloaded ? .green : .orange)
+                Label {
+                    Text(isDownloaded ? "Downloaded" : "Not Downloaded")
+                } icon: {
+                    Image(systemName: isDownloaded ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                        .foregroundStyle(isDownloaded ? .green : .orange)
+                }
+                .labelIconToTitleSpacing(4)
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer()
             Picker("\(phase.name) wallpaper", selection: choice(phase)) {
@@ -274,9 +278,16 @@ struct GeneralTab: View {
                 Button("Test All 4 Switches") { Task { await model.runDryTest() } }
                 ForEach(model.testResults) { result in
                     LabeledContent {
-                        Text(result.problem ?? "Ready").foregroundStyle(result.problem == nil ? .green : .orange)
+                        Label {
+                            Text(result.problem ?? "Ready")
+                        } icon: {
+                            Image(systemName: result.problem == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(result.problem == nil ? .green : .orange)
+                        }
+                        .labelIconToTitleSpacing(4)
                     } label: {
-                        Label("\(result.phase.name): \(result.wallpaper.name)", systemImage: result.phase.symbol)
+                        PhaseLabel(phase: result.phase)
+                        Text(result.wallpaper.name)
                     }
                 }
             } header: {
@@ -296,8 +307,36 @@ private struct ErrorSection: View {
     var body: some View {
         if let message = model.errorMessage {
             Section {
-                Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                WarningLabel(message: message)
             }
+        }
+    }
+}
+
+/// A phase name with its symbol, tinted lightly so color stays with the time of day.
+struct PhaseLabel: View {
+    let phase: Phase
+
+    var body: some View {
+        Label {
+            Text(phase.name)
+        } icon: {
+            Image(systemName: phase.symbol)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(phase.tint)
+        }
+    }
+}
+
+/// Warning text in the normal text color, so it stays readable in light and dark.
+struct WarningLabel: View {
+    let message: String
+
+    var body: some View {
+        Label {
+            Text(message).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
     }
 }

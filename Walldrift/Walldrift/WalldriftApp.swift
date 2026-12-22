@@ -17,8 +17,8 @@ struct WalldriftApp: App {
         MenuBarExtra {
             MenuView().environment(model)
         } label: {
-            Image(systemName: model.menuBarSymbol)
-                .accessibilityLabel("Walldrift")
+            Image(model.isAutomatic ? "walldrift" : "walldrift.paused")
+                .accessibilityLabel(model.isAutomatic ? "Walldrift" : "Walldrift, paused")
         }
         .menuBarExtraStyle(.window)
 
