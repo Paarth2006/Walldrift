@@ -1,0 +1,303 @@
+import SwiftUI
+import WalldriftCore
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        TabView {
+            Tab("Schedule", systemImage: "clock") { ScheduleTab() }
+            Tab("Wallpapers", systemImage: "photo.on.rectangle") { WallpapersTab() }
+            Tab("General", systemImage: "gearshape") { GeneralTab() }
+        }
+        .frame(width: 520, height: 600)
+        .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refresh() }
+        }
+    }
+}
+
+struct ScheduleTab: View {
+    @Environment(AppModel.self) private var model
+    @State private var city = ""
+    @State private var matches: [Place] = []
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Picker("Switch by", selection: $model.schedule.mode) {
+                    Text("Sunrise & Sunset").tag(ScheduleMode.solar)
+                    Text("Fixed Times").tag(ScheduleMode.fixed)
+                }
+                .pickerStyle(.segmented)
+            }
+            if model.schedule.mode == .solar {
+                locationSection
+                sunSection
+                offsetSection
+            } else {
+                fixedSection
+            }
+            ErrorSection()
+        }
+        .formStyle(.grouped)
+    }
+
+    private var locationSection: some View {
+        Section("Location") {
+            LabeledContent("Using") {
+                Text(model.schedule.place?.name ?? "Not set")
+            }
+            HStack {
+                TextField("City", text: $city, prompt: Text("Enter a city"))
+                    .onSubmit(search)
+                Button("Find", action: search)
+                    .disabled(city.trimmingCharacters(in: .whitespaces).isEmpty || model.isLocating)
+            }
+            ForEach(matches, id: \.self) { place in
+                Button(place.name, systemImage: "mappin") { choose(place) }
+                    .buttonStyle(.link)
+            }
+            HStack {
+                Button("Use Current Location", systemImage: "location") { model.useCurrentLocation() }
+                    .disabled(model.isLocating)
+                if model.isLocating { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    @ViewBuilder private var sunSection: some View {
+        if let day = model.plan.solarDay(for: model.now) {
+            Section("Sun Today") {
+                sunRow("Sunrise", day.sunrise)
+                sunRow("Solar noon", day.solarNoon)
+                sunRow("Sunset", day.sunset)
+                sunRow("Civil dusk", day.civilDusk)
+                sunRow("Nautical dusk", day.nauticalDusk)
+            }
+        }
+    }
+
+    private func sunRow(_ title: String, _ date: Date?) -> some View {
+        LabeledContent(title, value: date?.formatted(date: .omitted, time: .shortened) ?? "None today")
+    }
+
+    private var offsetSection: some View {
+        Section {
+            ForEach(model.plan.transitions(on: model.now), id: \.phase) { transition in
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent {
+                        Text(transition.date.formatted(date: .omitted, time: .shortened)).monospacedDigit()
+                    } label: {
+                        Label(transition.phase.name, systemImage: transition.phase.symbol)
+                    }
+                    Slider(value: offset(transition.phase), in: -180...180) {
+                        Text("\(transition.phase.name) offset")
+                    }
+                    .labelsHidden()
+                    Text(offsetText(transition.phase)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Button("Reset Offsets") { model.schedule.solarOffsets = ScheduleSettings.defaultSolarOffsets }
+        } header: {
+            Text("Today’s Switches")
+        } footer: {
+            VStack(alignment: .leading) {
+                if model.plan.usesFixedFallback(on: model.now) {
+                    Text(model.schedule.place == nil
+                         ? "Fixed times are used until you choose a location."
+                         : "The sun doesn’t rise and set here today, so fixed times are used.")
+                }
+                orderWarning
+            }
+        }
+    }
+
+    private var fixedSection: some View {
+        Section {
+            ForEach(Phase.allCases) { phase in
+                DatePicker(selection: time(phase), displayedComponents: .hourAndMinute) {
+                    Label(phase.name, systemImage: phase.symbol)
+                }
+            }
+            Button("Reset Times") { model.schedule.fixedMinutes = ScheduleSettings.defaultFixedMinutes }
+        } header: {
+            Text("Switch Times")
+        } footer: {
+            orderWarning
+        }
+    }
+
+    @ViewBuilder private var orderWarning: some View {
+        if !model.plan.isInOrder(on: model.now) {
+            Label("These times are out of order, so some wallpapers may show at odd times.",
+                  systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private func offset(_ phase: Phase) -> Binding<Double> {
+        Binding {
+            Double(model.schedule.solarOffsets[phase] ?? 0)
+        } set: {
+            model.schedule.solarOffsets[phase] = Int(($0 / 5).rounded()) * 5
+        }
+    }
+
+    private func offsetText(_ phase: Phase) -> String {
+        let minutes = model.schedule.solarOffsets[phase] ?? 0
+        let event = phase == .morning || phase == .day ? "sunrise" : "sunset"
+        if minutes == 0 { return "At \(event)" }
+        return "\(abs(minutes)) min \(minutes < 0 ? "before" : "after") \(event)"
+    }
+
+    private func time(_ phase: Phase) -> Binding<Date> {
+        Binding {
+            let minutes = model.schedule.fixedMinutes[phase] ?? 0
+            return Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: .now) ?? .now
+        } set: {
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
+            model.schedule.fixedMinutes[phase] = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        }
+    }
+
+    private func search() {
+        Task {
+            matches = await model.places(matching: city)
+            if matches.count == 1 { choose(matches[0]) }
+        }
+    }
+
+    private func choose(_ place: Place) {
+        model.schedule.place = place
+        matches = []
+        city = ""
+    }
+}
+
+struct WallpapersTab: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirmsRestore = false
+    @State private var confirmsReplace = false
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Picker("Set", selection: $model.family) {
+                    ForEach(WallpaperFamily.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                    if model.family == nil {
+                        Divider()
+                        Text("Custom").tag(WallpaperFamily?.none)
+                    }
+                }
+                ForEach(Phase.allCases) { row($0) }
+            } footer: {
+                Text("Pick a set, or mix wallpapers for each part of the day.")
+            }
+            Section {
+                Button("Open Wallpaper Settings…", systemImage: "arrow.up.forward.app") { model.openWallpaperSettings() }
+            } footer: {
+                Text("To download a wallpaper, click it in System Settings and wait for it to finish.")
+            }
+            Section {
+                LabeledContent("Saved", value: model.status.backupDate?.formatted(date: .abbreviated, time: .shortened)
+                               ?? "Before the first switch")
+                HStack {
+                    Button("Restore Backup…") { confirmsRestore = true }
+                    Button("Replace Backup…") { confirmsReplace = true }
+                }
+                .disabled(model.status.backupDate == nil || model.isSwitching)
+            } header: {
+                Text("Backup of Your Wallpaper Settings")
+            }
+            ErrorSection()
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Restore your saved wallpaper settings?", isPresented: $confirmsRestore) {
+            Button("Restore") { model.restoreBackup() }
+        } message: {
+            Text("Automatic switching will be turned off.")
+        }
+        .confirmationDialog("Replace the backup with your current wallpaper settings?", isPresented: $confirmsReplace) {
+            Button("Replace", role: .destructive) { model.replaceBackup() }
+        } message: {
+            Text("The earlier backup can’t be recovered.")
+        }
+    }
+
+    private func row(_ phase: Phase) -> some View {
+        let wallpaper = model.wallpaper(for: phase)
+        let isDownloaded = model.status.downloaded.contains(wallpaper)
+        return HStack(spacing: 12) {
+            WallpaperThumbnail(wallpaper: wallpaper, phase: phase).frame(width: 64, height: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(phase.name)
+                Label(isDownloaded ? "Downloaded" : "Not Downloaded",
+                      systemImage: isDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .font(.caption)
+                    .foregroundStyle(isDownloaded ? .green : .orange)
+            }
+            Spacer()
+            Picker("\(phase.name) wallpaper", selection: choice(phase)) {
+                ForEach(WallpaperFamily.allCases) { family in
+                    Section(family.rawValue) {
+                        ForEach(family.wallpapers) { Text($0.name).tag($0.id) }
+                    }
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+    }
+
+    private func choice(_ phase: Phase) -> Binding<String> {
+        Binding { model.wallpaper(for: phase).id } set: { model.selection[phase] = $0 }
+    }
+}
+
+struct GeneralTab: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Toggle("Automatic switching", isOn: $model.isAutomatic)
+                Toggle("Launch at login", isOn: Binding { model.launchesAtLogin } set: { model.setLaunchesAtLogin($0) })
+                Toggle("Notify when the wallpaper changes",
+                       isOn: Binding { model.notifies } set: { model.setNotifies($0) })
+            }
+            Section {
+                Button("Test All 4 Switches") { Task { await model.runDryTest() } }
+                ForEach(model.testResults) { result in
+                    LabeledContent {
+                        Text(result.problem ?? "Ready").foregroundStyle(result.problem == nil ? .green : .orange)
+                    } label: {
+                        Label("\(result.phase.name): \(result.wallpaper.name)", systemImage: result.phase.symbol)
+                    }
+                }
+            } header: {
+                Text("Safe Test")
+            } footer: {
+                Text("Checks each switch without changing your wallpaper. To switch for real, use the menu bar buttons.")
+            }
+            ErrorSection()
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct ErrorSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let message = model.errorMessage {
+            Section {
+                Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+    }
+}

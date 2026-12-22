@@ -1,0 +1,152 @@
+<div align="center">
+
+# 🌅 Walldrift
+
+### Your Mac, living the same day you are.
+
+Morning light when you open the lid. Stars when you should probably close it.
+
+![macOS 27](https://img.shields.io/badge/macOS-27-000000?style=for-the-badge&logo=apple&logoColor=white)
+![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=for-the-badge&logo=swift&logoColor=white)
+![SwiftUI](https://img.shields.io/badge/SwiftUI-Liquid%20Glass-0A84FF?style=for-the-badge&logo=swift&logoColor=white)
+![Dependencies](https://img.shields.io/badge/dependencies-0-34C759?style=for-the-badge)
+
+</div>
+
+Walldrift is a small menu bar app that changes Apple's live wallpapers as your day changes: Tahoe Morning at sunrise, Tahoe Day, Tahoe Evening before sunset, Tahoe Night after dark. It follows the real sun where you live, or times you choose.
+
+## 📸 Screenshots
+
+| On, following the sun | Paused, the way it first opens |
+|:---:|:---:|
+| <img src="docs/menu-dark.png" width="320" alt="Menu in dark mode showing Golden Gate Day, the next switch at 4:44 PM, and sunrise and sunset times"> | <img src="docs/menu-paused.png" width="320" alt="Menu in light mode with automatic switching paused"> |
+
+| Choose your wallpapers | Follow the sun |
+|:---:|:---:|
+| <img src="docs/wallpapers.png" width="380" alt="Wallpaper settings with a Golden Gate set"> | <img src="docs/schedule.png" width="300" alt="Schedule settings for New Delhi with sunrise, sunset and offset sliders"> |
+
+<sub>Rendered offscreen with sample data. In the running app, the menu buttons use Liquid Glass.</sub>
+
+## 💭 The origin story
+
+It started with one small question:
+
+> *Can't my Mac show me the Tahoe morning wallpaper in the morning, then day, then evening, then night?*
+
+I love those four videos. It's the same lake in four different moods, and I wanted mine to move through them with me. I wanted to open my MacBook in the morning and have it feel like morning.
+
+The answer was *almost*. macOS 27 can switch automatically, but only for the new Golden Gate wallpaper, and only between light and dark. Shuffle has no idea what time it is. The four Tahoe wallpapers were sitting right there on my Mac, and nothing connected them to the sky outside.
+
+So I decided to make the thing that does.
+
+Then I got scared. Apple has no official way to set a live wallpaper, so an app has to edit a settings file and restart the part of macOS that draws the desktop. And the Mac I'd be trying it on was my own MacBook. Before anything else, I had one rule: **it must not hurt my Mac.**
+
+That fear shaped the app more than any feature did. It's why Walldrift opens paused. It's why it makes a backup before its first change, checks its own work, and puts things back if macOS says no. I wanted something gentle enough that I'd trust it on my own machine.
+
+It's a tiny app for a tiny feeling. But I look at this screen all day, and I'd like it to know what time it is.
+
+*Paarth*
+
+## ✨ What it does
+
+- **🌍 Follows your real sky.** Sunrise and sunset are calculated on your Mac for your city or current location. Shift each switch by up to three hours.
+- **🕕 Or your own clock.** Set four fixed times instead.
+- **🏞️ Three sets, or your own mix.** Tahoe, Golden Gate and Sequoia, with any wallpaper for any part of the day.
+- **😴 Catches up after sleep.** If your Mac slept through sunset, it wakes up to the right wallpaper.
+- **✋ Respects your choice.** Pick another wallpaper by hand and it stays until the next switch. Or pause everything.
+- **🔕 Stays quiet.** No Dock icon, and notifications are off unless you want them.
+
+## 🚀 How to run
+
+You need macOS 27.3 or later and Xcode 27.3 or later.
+
+```bash
+git clone https://github.com/Paarth2006/Walldrift.git
+open Walldrift/Walldrift/Walldrift.xcodeproj
+```
+
+Press **Command-R**, then look for the pause icon in your menu bar. There's no window, and nothing changes until you say so.
+
+For everyday use, choose **Product > Show Build Folder in Finder**, copy `Walldrift.app` from `Products/Debug` to Applications, and open that copy before turning on **Launch at login**.
+
+## 🧭 A two-minute walkthrough
+
+1. Open **Settings > Wallpapers** and check that your four wallpapers say **Downloaded**. If not, click **Open Wallpaper Settings…** and download them there.
+2. Open **Settings > General** and click **Test All 4 Switches**. This checks everything and changes nothing.
+3. Click **Night** in the menu. Expect a short flicker, then stars.
+4. In **Settings > Schedule**, choose **Sunrise & Sunset** and enter your city.
+5. Turn on **Automatic Switching**, and let the day happen.
+
+## 🛟 How it keeps your Mac safe
+
+Each switch goes through the same steps:
+
+1. **Check.** The video must be downloaded and the settings file must look familiar. If not, it stops before touching anything.
+2. **Back up.** The first switch saves your original settings.
+3. **Switch.** It edits your wallpaper settings and restarts your own `WallpaperAgent` process.
+4. **Verify.** If macOS rejected the change, it puts the previous settings back and turns automatic switching off.
+
+It never asks for an administrator password. All Spaces and displays get the same wallpaper, and a separately chosen screen saver is left alone.
+
+<details>
+<summary>Files it touches</summary>
+
+- Your wallpaper settings: `~/Library/Application Support/com.apple.wallpaper/Store/Index.plist`
+- Its backup: `~/Library/Application Support/Walldrift/Index.backup.plist`
+
+City search and place names use Apple Maps. Everything else stays on your Mac.
+
+</details>
+
+## 🛠️ How it's built
+
+```text
+Walldrift/                    The app (SwiftUI)
+├── WalldriftApp.swift        Menu bar and Settings scenes
+├── AppModel.swift            State, timers, wake and day-change handling
+├── MenuView.swift            The menu
+├── SettingsView.swift        Schedule, Wallpapers and General tabs
+├── LocationService.swift     Current location and city search
+└── WallpaperAgentRestarter.swift
+
+WalldriftCore/                The logic (Swift package, no UI)
+├── SolarCalculator.swift     NOAA sunrise and sunset equations, offline
+├── Schedule.swift            Which wallpaper, and when
+├── Catalog.swift             The wallpapers and sets
+├── IndexEditor.swift         Careful edits to the settings file
+└── WallpaperStore.swift      Backup, switch, verify, roll back
+```
+
+The code that restarts a real system process lives only in the app. The core package can't reach it, so its tests can't touch your desktop.
+
+```bash
+cd Walldrift/WalldriftCore && swift test
+```
+
+## ✅ Tested, and not yet
+
+- **Tested:** 22 unit tests cover sun times, schedules, backups, damaged files and rollback, using temporary folders.
+- **Not yet:** switching the real desktop. I'm testing that in a macOS virtual machine first, because of the one rule above.
+
+A future macOS update could change how wallpapers are stored. Walldrift should then refuse to make changes rather than guess.
+
+## 👋 Saying goodbye
+
+1. **Settings > Wallpapers > Restore Backup…**
+2. **Settings > General**: turn off **Launch at login**.
+3. Quit Walldrift and delete the app. You can also delete `~/Library/Application Support/Walldrift`.
+
+If anything ever looks wrong, choose any wallpaper in **System Settings > Wallpaper**, and macOS writes its own settings again.
+
+## 🙏 Thanks
+
+- Apple, for wallpapers worth building an app around. The videos belong to Apple and aren't included here.
+- NOAA, for publishing the solar equations.
+- [Claude Code](https://claude.com/claude-code), which I built this with.
+
+<div align="center">
+<br>
+
+**Made by [Paarth Singh](https://github.com/Paarth2006), for anyone who has ever looked up from a screen and wondered where the day went.** 🌙
+
+</div>
