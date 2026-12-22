@@ -23,6 +23,10 @@ Walldrift is a small menu bar app that changes Apple's live wallpapers as your d
 |:---:|:---:|
 | <img src="docs/menu-evening.png" width="320" alt="Menu showing Tahoe Evening with automatic switching on"> | <img src="docs/menu-night.png" width="320" alt="Menu showing Tahoe Night, the next switch at 6:40 AM, and sunrise and sunset times"> |
 
+| In the menu bar: on | In the menu bar: paused |
+|:---:|:---:|
+| <img src="docs/menubar-on.png" width="200" alt="Menu bar icon when on: a solid arched window with a crescent moon over mountains"> | <img src="docs/menubar-paused.png" width="200" alt="Menu bar icon when paused: the same arched window as an outline"> |
+
 | Choose your wallpapers | Follow the sun |
 |:---:|:---:|
 | <img src="docs/wallpapers.png" width="380" alt="Wallpaper settings with a Golden Gate set"> | <img src="docs/schedule.png" width="300" alt="Schedule settings for New Delhi with sunrise, sunset and offset sliders"> |
