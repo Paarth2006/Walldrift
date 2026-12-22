@@ -145,6 +145,10 @@ If anything ever looks wrong, choose any wallpaper in **System Settings > Wallpa
 - Apple, for wallpapers worth building an app around. The videos belong to Apple and aren't included here.
 - NOAA, for publishing the solar equations.
 
+## 📄 License
+
+Walldrift is released under the [MIT License](LICENSE). Apple's wallpapers, including those shown in the screenshots, belong to Apple.
+
 <div align="center">
 <br>
 
