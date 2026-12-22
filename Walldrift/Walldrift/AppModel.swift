@@ -90,7 +90,12 @@ final class AppModel {
     var currentPhase: Phase { plan.current(at: now)?.phase ?? .day }
     var next: PhaseChange? { plan.next(after: now) }
 
-    var menuBarSymbol: String { isAutomatic ? currentPhase.symbol : "pause.circle" }
+    /// The phase whose wallpaper is showing. Sets can reuse a wallpaper, so the current phase wins.
+    var activePhase: Phase? {
+        guard let active = status.active else { return nil }
+        if wallpaper(for: currentPhase) == active { return currentPhase }
+        return Phase.allCases.first { wallpaper(for: $0) == active }
+    }
 
     func wallpaper(for phase: Phase) -> Wallpaper { Catalog.wallpaper(for: phase, in: selection) }
 
