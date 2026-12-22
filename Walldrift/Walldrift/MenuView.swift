@@ -106,7 +106,6 @@ struct MenuView: View {
             .keyboardShortcut(",")
             Spacer()
             Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
-                .keyboardShortcut("q")
                 // Quitting mid-switch could leave the settings file and the screen disagreeing.
                 .disabled(model.isSwitching)
         }

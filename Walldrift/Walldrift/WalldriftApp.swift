@@ -25,5 +25,13 @@ struct WalldriftApp: App {
         Settings {
             SettingsView().environment(model)
         }
+        // Command-W instead of Command-Q, so closing Settings by habit can't stop switching.
+        // The menu still has a Quit button.
+        .commands {
+            CommandGroup(replacing: .appTermination) {
+                Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                    .keyboardShortcut("w")
+            }
+        }
     }
 }
