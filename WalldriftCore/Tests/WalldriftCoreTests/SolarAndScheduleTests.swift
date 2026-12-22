@@ -44,6 +44,29 @@ private func isClose(_ a: Date?, _ b: String, minutes: Double = 2) -> Bool {
                                            at: Coordinate(latitude: 69.65, longitude: 18.96))
         #expect(day.sunrise == nil && day.sunset == nil)
     }
+
+    @Test func midnightSunHasNoSunset() {
+        let day = SolarCalculator.solarDay(near: date("2026-06-21T11:00:00Z"),
+                                           at: Coordinate(latitude: 69.65, longitude: 18.96))
+        #expect(day.sunrise == nil && day.sunset == nil)
+    }
+
+    @Test(arguments: [-90.0, 90])
+    func polesHaveNoSunrise(latitude: Double) {
+        let day = SolarCalculator.solarDay(near: date("2026-06-21T12:00:00Z"),
+                                           at: Coordinate(latitude: latitude, longitude: 0))
+        #expect(day.sunrise == nil && day.sunset == nil)
+    }
+
+    @Test func southernHemisphereHasLongDecemberDays() {
+        let sydney = Coordinate(latitude: -33.87, longitude: 151.21)
+        let december = SolarCalculator.solarDay(near: date("2026-12-22T02:00:00Z"), at: sydney)
+        let june = SolarCalculator.solarDay(near: date("2026-06-21T02:00:00Z"), at: sydney)
+        #expect(isClose(december.sunrise, "2026-12-21T18:41:00Z", minutes: 3))
+        #expect(isClose(december.sunset, "2026-12-22T09:05:00Z", minutes: 3))
+        #expect(december.sunset!.timeIntervalSince(december.sunrise!) > 14 * 3600)
+        #expect(june.sunset!.timeIntervalSince(june.sunrise!) < 10 * 3600)
+    }
 }
 
 @Suite struct ScheduleTests {
@@ -104,5 +127,139 @@ private func isClose(_ a: Date?, _ b: String, minutes: Double = 2) -> Bool {
         settings.solarOffsets[.night] = 45
         let data = try JSONEncoder().encode(settings)
         #expect(try JSONDecoder().decode(ScheduleSettings.self, from: data) == settings)
+    }
+
+    private func fixed(_ minutes: [Phase: Int], _ zone: String = "Asia/Kolkata") -> Schedule {
+        var settings = ScheduleSettings()
+        settings.fixedMinutes.merge(minutes) { $1 }
+        return Schedule(settings: settings, calendar: calendar(zone))
+    }
+
+    private func solar(_ latitude: Double, _ longitude: Double, _ zone: String, offsets: [Phase: Int] = [:]) -> Schedule {
+        var settings = ScheduleSettings()
+        settings.mode = .solar
+        settings.place = Place(name: "Test", coordinate: Coordinate(latitude: latitude, longitude: longitude),
+                               isCurrentLocation: false)
+        settings.solarOffsets.merge(offsets) { $1 }
+        return Schedule(settings: settings, calendar: calendar(zone))
+    }
+
+    @Test func everyTransitionStartsOnItsExactSecond() {
+        let schedule = fixed([:])
+        for change in schedule.transitions(on: date("2026-12-22T12:00:00+05:30")) {
+            #expect(schedule.current(at: change.date) == change)
+            #expect(schedule.current(at: change.date + 1) == change)
+            #expect(schedule.current(at: change.date - 1) != change)
+            #expect(schedule.next(after: change.date - 1) == change)
+            #expect(schedule.next(after: change.date) != change)
+        }
+    }
+
+    @Test func outOfOrderTimesRunByTheClock() {
+        let schedule = fixed([.evening: 1200, .night: 1080])
+        #expect(!schedule.isInOrder(on: date("2026-12-22T12:00:00+05:30")))
+        #expect(schedule.current(at: date("2026-12-22T19:00:00+05:30"))?.phase == .night)
+        #expect(schedule.current(at: date("2026-12-22T23:00:00+05:30"))?.phase == .evening)
+    }
+
+    @Test func identicalTimesUseTheLaterPhase() {
+        let schedule = fixed([.evening: 1200])
+        let shared = date("2026-12-22T20:00:00+05:30")
+        #expect(!schedule.isInOrder(on: shared))
+        #expect(schedule.next(after: shared - 1) == PhaseChange(phase: .night, date: shared))
+        #expect(schedule.current(at: shared) == PhaseChange(phase: .night, date: shared))
+    }
+
+    @Test func nightCanStartAfterMidnight() {
+        // Sunset in Reykjavik is about midnight, so Night falls on the next calendar day.
+        let schedule = solar(64.15, -21.94, "Atlantic/Reykjavik")
+        let night = schedule.transitions(on: date("2026-06-21T12:00:00Z")).last!
+        #expect(night.date > date("2026-06-22T00:00:00Z"))
+        #expect(schedule.isInOrder(on: date("2026-06-21T12:00:00Z")))
+        #expect(schedule.next(after: date("2026-06-21T23:59:00Z")) == schedule.next(after: date("2026-06-22T00:00:01Z")))
+        #expect(schedule.current(at: night.date - 1)?.phase == .evening)
+        #expect(schedule.current(at: night.date)?.phase == .night)
+    }
+
+    @Test func nightPastNextMorningIsOutOfOrder() {
+        let schedule = solar(64.15, -21.94, "Atlantic/Reykjavik", offsets: [.morning: -180, .night: 180])
+        #expect(!schedule.isInOrder(on: date("2026-06-21T12:00:00Z")))
+    }
+
+    @Test func springForwardMovesASkippedTimeLater() {
+        let schedule = fixed([.morning: 150], "America/New_York")  // 2:30 AM doesn't exist on March 8.
+        let morning = schedule.transitions(on: date("2026-03-08T12:00:00-04:00"))[0]
+        #expect(morning.date == date("2026-03-08T03:30:00-04:00"))
+    }
+
+    @Test func fallBackUsesTheFirstOfTwoTimes() {
+        let schedule = fixed([.morning: 90], "America/New_York")  // 1:30 AM happens twice on November 1.
+        let first = date("2026-11-01T01:30:00-04:00")
+        #expect(schedule.transitions(on: date("2026-11-01T12:00:00-05:00"))[0].date == first)
+        // The repeated 1:30 must not start Morning again.
+        #expect(schedule.next(after: first)?.phase == .day)
+        #expect(schedule.current(at: date("2026-11-01T01:30:00-05:00"))?.date == first)
+    }
+
+    /// Lord Howe shifts by 30 minutes; Havana and Santiago change at midnight.
+    @Test(arguments: ["America/New_York", "America/Havana", "America/Santiago", "Africa/Cairo",
+                      "Australia/Lord_Howe", "Europe/London", "Asia/Kolkata", "Pacific/Kiritimati"])
+    func fixedTimesStayOnTheirOwnDay(zone: String) {
+        let calendar = calendar(zone)
+        let start = calendar.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 12))!
+        for offset in 0..<365 {
+            let day = calendar.date(byAdding: .day, value: offset, to: start)!
+            for minutes in [0, 30, 120, 150, 1439] {
+                let morning = fixed([.morning: minutes], zone).transitions(on: day)[0].date
+                #expect(calendar.isDate(morning, inSameDayAs: day), "\(day) \(minutes)")
+            }
+        }
+    }
+
+    /// Longitudes about 180° from the Mac's time zone used to lose a whole day.
+    @Test(arguments: [("Asia/Kolkata", 77.2), ("Asia/Kolkata", -97.5), ("America/New_York", 105), ("Europe/London", 179.5)])
+    func solarScheduleNeverSkipsADay(zone: String, longitude: Double) {
+        let schedule = solar(20, longitude, zone)
+        var change = schedule.current(at: date("2026-01-01T00:00:00Z"))!
+        while change.date < date("2027-01-01T00:00:00Z") {
+            let next = schedule.next(after: change.date)!
+            #expect(schedule.current(at: next.date) == next)
+            guard next.date.timeIntervalSince(change.date) < 14 * 3600 else {
+                Issue.record("gap after \(change.date)")
+                return
+            }
+            change = next
+        }
+    }
+
+    @Test func wakingAfterSeveralPhasesAppliesOnlyTheCurrentOne() {
+        let schedule = fixed([:])
+        let last = SwitchRecord(phase: .night, date: date("2026-12-21T20:00:01+05:30"))
+        let decision = schedule.decision(at: date("2026-12-22T17:30:00+05:30"), last: last, isAutomatic: true)
+        #expect(decision.due == PhaseChange(phase: .evening, date: date("2026-12-22T17:00:00+05:30")))
+    }
+
+    @Test func pausingIgnoresAMissedTransitionAndResumingCatchesUp() {
+        let schedule = fixed([:])
+        let last = SwitchRecord(phase: .day, date: date("2026-12-22T10:00:01+05:30"))
+        let now = date("2026-12-22T17:30:00+05:30")
+        #expect(schedule.decision(at: now, last: last, isAutomatic: false) == SwitchDecision(due: nil, nextCheck: nil))
+        #expect(schedule.decision(at: now, last: last, isAutomatic: true).due?.phase == .evening)
+    }
+
+    @Test func decisionWaitsForTheNextTransition() {
+        let schedule = fixed([:])
+        let now = date("2026-12-22T17:30:00+05:30")
+        let done = schedule.decision(at: now, last: SwitchRecord(phase: .evening, date: now), isAutomatic: true)
+        #expect(done == SwitchDecision(due: nil, nextCheck: date("2026-12-22T20:00:00+05:30")))
+    }
+
+    @Test func switchThatCouldNotHappenIsRetried() {
+        let schedule = fixed([:])
+        let last = SwitchRecord(phase: .day, date: date("2026-12-22T10:00:01+05:30"))
+        let now = date("2026-12-22T17:30:00+05:30")
+        #expect(schedule.decision(at: now, last: last, isAutomatic: true).nextCheck == now + 600)
+        let late = date("2026-12-22T19:55:00+05:30")
+        #expect(schedule.decision(at: late, last: last, isAutomatic: true).nextCheck == date("2026-12-22T20:00:00+05:30"))
     }
 }

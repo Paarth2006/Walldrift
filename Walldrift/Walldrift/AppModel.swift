@@ -51,7 +51,9 @@ final class AppModel {
     private(set) var notificationsBlocked = false
     private(set) var status = StoreStatus()
     private(set) var now = Date()
-    private(set) var isSwitching = false
+    /// Counts overlapping work, so one finishing early doesn't look like all of it finishing.
+    private var activeOperations = 0
+    var isSwitching: Bool { activeOperations > 0 }
     private(set) var isLocating = false
     private(set) var testResults: [TestResult] = []
     private(set) var launchesAtLogin = false
@@ -147,19 +149,18 @@ final class AppModel {
     /// Applies the wallpaper for the current time if a transition has passed, then waits for the next one.
     private func evaluate() async {
         await refresh()
-        guard isAutomatic else { return }
-        if let current = plan.current(at: now), SwitchRecord.needsSwitch(to: current, last: record) {
-            await switchTo(current.phase, isScheduled: true)
+        let moment = Date()
+        if let due = plan.decision(at: moment, last: record, isAutomatic: isAutomatic).due {
+            await switchTo(due.phase, isScheduled: true)
         }
-        scheduleTimer()
+        scheduleTimer(after: moment)
     }
 
-    private func scheduleTimer() {
+    /// Counts from `moment`, so a transition that passed while a switch was running is checked at once.
+    private func scheduleTimer(after moment: Date) {
         timer?.cancel()
-        guard isAutomatic, let next = plan.next(after: .now) else { return }
-        var delay = next.date.timeIntervalSinceNow + 0.5
-        // A video that isn't downloaded yet is checked again without writing anything.
-        if record == nil { delay = min(delay, 600) }
+        guard let check = plan.decision(at: moment, last: record, isAutomatic: isAutomatic).nextCheck else { return }
+        let delay = check.timeIntervalSinceNow + 0.5
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(delay, 1)), tolerance: .seconds(1))
             guard !Task.isCancelled else { return }
@@ -185,26 +186,29 @@ final class AppModel {
     func switchManually(to phase: Phase) {
         Task {
             await switchTo(phase, isScheduled: false)
-            scheduleTimer()
+            // Picks up a transition that came due while this switch was running.
+            await evaluate()
         }
     }
 
     private func switchTo(_ phase: Phase, isScheduled: Bool) async {
         guard !isSwitching else { return }
-        isSwitching = true
-        defer { isSwitching = false }
+        activeOperations += 1
+        defer { activeOperations -= 1 }
         let wallpaper = wallpaper(for: phase)
+        let started = Date()
         do {
             let outcome = try await store.apply(wallpaper)
             errorMessage = nil
-            record = SwitchRecord(phase: plan.current(at: .now)?.phase ?? phase, date: .now)
+            record = SwitchRecord(phase: plan.current(at: started)?.phase ?? phase, date: started)
             if outcome == .switched, isScheduled { notify(wallpaper) }
         } catch WallpaperError.notDownloaded(let name) {
             errorMessage = WallpaperError.notDownloaded(name).localizedDescription
         } catch {
             // Never keep retrying a change macOS rejected.
+            let wasAutomatic = isAutomatic
             isAutomatic = false
-            errorMessage = "\(error.localizedDescription) Automatic switching is now off."
+            errorMessage = error.localizedDescription + (wasAutomatic ? " Automatic switching is now off." : "")
         }
         await refresh()
     }
@@ -220,15 +224,15 @@ final class AppModel {
 
     private func perform(_ action: @escaping (WallpaperStore) async throws -> Void) {
         Task {
-            isSwitching = true
-            defer { isSwitching = false }
+            activeOperations += 1
             do {
                 try await action(store)
                 errorMessage = nil
             } catch {
                 errorMessage = error.localizedDescription
             }
-            await refresh()
+            activeOperations -= 1
+            await evaluate()
         }
     }
 
@@ -273,7 +277,9 @@ final class AppModel {
 
     private func refreshLocationQuietly() async {
         guard schedule.mode == .solar, schedule.place?.isCurrentLocation == true, location.isAuthorized,
-              let place = try? await location.currentPlace() else { return }
+              let place = try? await location.currentPlace(),
+              // The lookup can take a while. Don't replace a city chosen in the meantime.
+              schedule.place?.isCurrentLocation == true else { return }
         schedule.place = place
     }
 

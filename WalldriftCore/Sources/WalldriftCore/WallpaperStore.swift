@@ -39,7 +39,7 @@ public enum WallpaperError: LocalizedError, Equatable {
         case .unsupportedLayout: "The macOS wallpaper settings have an unfamiliar layout. Nothing was changed."
         case .notDownloaded(let name): "\(name) isn’t downloaded. Nothing was changed."
         case .noBackup: "There is no backup to restore."
-        case .invalidBackup: "The backup is damaged. Nothing was changed."
+        case .invalidBackup: "The backup is damaged, so nothing was changed. Use Replace Backup in Settings to save a new one."
         case .rolledBack: "macOS didn’t accept the change, so your previous wallpaper settings were put back."
         case .rollbackFailed: "The change failed and couldn’t be undone automatically. Choose a wallpaper in System Settings."
         }
@@ -129,10 +129,13 @@ public actor WallpaperStore {
     public func restoreBackup() async throws {
         await acquire()
         defer { release() }
-        guard let backup = try? Data(contentsOf: paths.backup) else { throw WallpaperError.noBackup }
-        guard (try? IndexEditor(data: backup)) != nil else { throw WallpaperError.invalidBackup }
-        guard let original = try? Data(contentsOf: paths.index) else { throw WallpaperError.unreadableIndex }
+        guard hasBackup else { throw WallpaperError.noBackup }
+        guard let backup = validBackup() else { throw WallpaperError.invalidBackup }
+        // A missing or damaged settings file is exactly when a restore matters most.
+        let original = try? Data(contentsOf: paths.index)
         guard original != backup else { return }
+        try FileManager.default.createDirectory(
+            at: paths.index.deletingLastPathComponent(), withIntermediateDirectories: true)
         try await commit(backup, replacing: original)
     }
 
@@ -152,6 +155,8 @@ public actor WallpaperStore {
         guard isDownloaded(id) else { throw WallpaperError.notDownloaded(wallpaper.name) }
         var editor = try IndexEditor(data: original)
         if editor.activeAssetIDs == [id] { return nil }
+        // Never change anything while the only way back is damaged.
+        if hasBackup, validBackup() == nil { throw WallpaperError.invalidBackup }
         try editor.setAsset(id)
         let updated = try editor.serialized()
         guard try IndexEditor(data: updated).activeAssetIDs == [id] else { throw WallpaperError.unsupportedLayout }
@@ -159,25 +164,31 @@ public actor WallpaperStore {
     }
 
     /// Writes atomically, restarts, then checks the result. Puts the old file back on failure.
-    private func commit(_ data: Data, replacing original: Data) async throws {
-        let expected = try IndexEditor(data: data).activeAssetIDs
-        try data.write(to: paths.index, options: .atomic)
-        if await restarter.restart(),
-           let written = try? Data(contentsOf: paths.index),
-           (try? IndexEditor(data: written).activeAssetIDs) == expected {
-            return
-        }
-        do {
-            try original.write(to: paths.index, options: .atomic)
-        } catch {
-            throw WallpaperError.rollbackFailed
-        }
-        guard await restarter.restart() else { throw WallpaperError.rollbackFailed }
+    private func commit(_ data: Data, replacing original: Data?) async throws {
+        if try await writeAndConfirm(data) { return }
+        guard let original, (try? await writeAndConfirm(original)) == true else { throw WallpaperError.rollbackFailed }
         throw WallpaperError.rolledBack
     }
 
+    /// True once the wallpaper process has restarted and the file still holds the same wallpapers.
+    private func writeAndConfirm(_ data: Data) async throws -> Bool {
+        try data.write(to: paths.index, options: .atomic)
+        guard await restarter.restart(), let written = try? Data(contentsOf: paths.index) else { return false }
+        if written == data { return true }
+        // macOS may rewrite the file, so compare the wallpapers rather than the bytes.
+        guard let expected = try? IndexEditor(data: data).activeAssetIDs else { return false }
+        return (try? IndexEditor(data: written).activeAssetIDs) == expected
+    }
+
+    private var hasBackup: Bool { FileManager.default.fileExists(atPath: paths.backup.path) }
+
+    private func validBackup() -> Data? {
+        guard let data = try? Data(contentsOf: paths.backup), (try? IndexEditor(data: data)) != nil else { return nil }
+        return data
+    }
+
     private func createBackupIfNeeded(from data: Data) throws {
-        guard !FileManager.default.fileExists(atPath: paths.backup.path) else { return }
+        guard !hasBackup else { return }
         try writeBackup(data)
     }
 

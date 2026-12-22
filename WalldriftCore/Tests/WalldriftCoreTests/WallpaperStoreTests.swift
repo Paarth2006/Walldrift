@@ -7,6 +7,7 @@ import Testing
 private final class FakeRestarter: WallpaperRestarting {
     private let results: Mutex<[Bool]>
     private let calls = Mutex(0)
+    private let running = Mutex((now: 0, most: 0))
     let onRestart: (@Sendable () -> Void)?
 
     init(results: [Bool] = [], onRestart: (@Sendable () -> Void)? = nil) {
@@ -16,8 +17,15 @@ private final class FakeRestarter: WallpaperRestarting {
 
     var count: Int { calls.withLock { $0 } }
 
+    /// The most restarts that were ever in progress together.
+    var mostAtOnce: Int { running.withLock { $0.most } }
+
     func restart() async -> Bool {
         calls.withLock { $0 += 1 }
+        running.withLock { $0 = ($0.now + 1, max($0.most, $0.now + 1)) }
+        defer { running.withLock { $0.now -= 1 } }
+        // Suspends like the real one, so overlapping switches get a chance to interleave.
+        try? await Task.sleep(for: .milliseconds(5))
         onRestart?()
         return results.withLock { $0.isEmpty ? true : $0.removeFirst() }
     }
@@ -161,14 +169,34 @@ private extension Phase {
         let original = try Data(contentsOf: paths.index)
         await #expect(throws: WallpaperError.rolledBack) { try await store.apply(Phase.day.tahoe) }
         #expect(try Data(contentsOf: paths.index) == original)
+        #expect(restarter.count == 2, "the rollback needs its own restart")
+    }
+
+    @Test func failedRollbackRestartIsReported() async throws {
+        let store = WallpaperStore(paths: paths, restarter: FakeRestarter(results: [false, false]))
+        let original = try Data(contentsOf: paths.index)
+        await #expect(throws: WallpaperError.rollbackFailed) { try await store.apply(Phase.day.tahoe) }
+        #expect(try Data(contentsOf: paths.index) == original)
     }
 
     @Test func corruptionDuringRestartRollsBack() async throws {
         let index = paths.index
+        let original = try Data(contentsOf: index)
+        let isFirst = Mutex(true)
         let store = WallpaperStore(paths: paths, restarter: FakeRestarter {
+            guard isFirst.withLock({ let was = $0; $0 = false; return was }) else { return }
             try? Data("corrupt".utf8).write(to: index)
         })
         await #expect(throws: WallpaperError.rolledBack) { try await store.apply(Phase.day.tahoe) }
+        #expect(try Data(contentsOf: index) == original)
+    }
+
+    @Test func rollbackThatDoesNotStickIsReported() async throws {
+        let index = paths.index
+        let store = WallpaperStore(paths: paths, restarter: FakeRestarter {
+            try? Data("corrupt".utf8).write(to: index)
+        })
+        await #expect(throws: WallpaperError.rollbackFailed) { try await store.apply(Phase.day.tahoe) }
     }
 
     @Test func dryRunWritesNothing() async throws {
@@ -191,13 +219,74 @@ private extension Phase {
     }
 
     @Test func overlappingSwitchesRunOneAtATime() async throws {
-        let store = WallpaperStore(paths: paths, restarter: FakeRestarter())
+        let restarter = FakeRestarter()
+        let store = WallpaperStore(paths: paths, restarter: restarter)
         try await withThrowingTaskGroup(of: Void.self) { group in
             for phase in Phase.allCases + Phase.allCases {
                 group.addTask { _ = try await store.apply(phase.tahoe) }
             }
             try await group.waitForAll()
         }
+        #expect(restarter.count > 1)
+        #expect(restarter.mostAtOnce == 1)
         #expect(await store.status().active != nil)
+    }
+
+    @Test func repeatedSwitchRestartsOnce() async throws {
+        let restarter = FakeRestarter()
+        let store = WallpaperStore(paths: paths, restarter: restarter)
+        #expect(try await store.apply(Phase.day.tahoe) == .switched)
+        let written = try Data(contentsOf: paths.index)
+        for _ in 0..<3 { #expect(try await store.apply(Phase.day.tahoe) == .alreadyActive) }
+        #expect(restarter.count == 1)
+        #expect(try Data(contentsOf: paths.index) == written)
+    }
+
+    @Test func missingIndexIsReported() async throws {
+        try FileManager.default.removeItem(at: paths.index)
+        let restarter = FakeRestarter()
+        let store = WallpaperStore(paths: paths, restarter: restarter)
+        await #expect(throws: WallpaperError.unreadableIndex) { try await store.apply(Phase.day.tahoe) }
+        #expect(await store.status().active == nil)
+        #expect(!FileManager.default.fileExists(atPath: paths.index.path))
+        #expect(!FileManager.default.fileExists(atPath: paths.backup.path))
+        #expect(restarter.count == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func restoreRepairsMissingOrCorruptIndex(isMissing: Bool) async throws {
+        let store = WallpaperStore(paths: paths, restarter: FakeRestarter())
+        let original = try Data(contentsOf: paths.index)
+        try await store.replaceBackup()
+        if isMissing {
+            try FileManager.default.removeItem(at: paths.index.deletingLastPathComponent())
+        } else {
+            try Data("corrupt".utf8).write(to: paths.index)
+        }
+        try await store.restoreBackup()
+        #expect(try Data(contentsOf: paths.index) == original)
+    }
+
+    @Test func damagedBackupBlocksSwitching() async throws {
+        let restarter = FakeRestarter()
+        let store = WallpaperStore(paths: paths, restarter: restarter)
+        let original = try Data(contentsOf: paths.index)
+        try await store.replaceBackup()
+        try Data("bad".utf8).write(to: paths.backup)
+        await #expect(throws: WallpaperError.invalidBackup) { try await store.apply(Phase.day.tahoe) }
+        await #expect(throws: WallpaperError.invalidBackup) { try await store.dryRun(Phase.day.tahoe) }
+        #expect(try Data(contentsOf: paths.index) == original)
+        #expect(restarter.count == 0)
+
+        try await store.replaceBackup()
+        #expect(try await store.apply(Phase.day.tahoe) == .switched)
+    }
+
+    @Test func backupSurvivesRelaunch() async throws {
+        let original = try Data(contentsOf: paths.index)
+        for phase in [Phase.day, .night, .morning] {
+            _ = try await WallpaperStore(paths: paths, restarter: FakeRestarter()).apply(phase.tahoe)
+        }
+        #expect(try Data(contentsOf: paths.backup) == original)
     }
 }

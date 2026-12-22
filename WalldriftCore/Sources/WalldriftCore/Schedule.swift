@@ -66,24 +66,33 @@ public struct Schedule: Sendable {
     }
 
     public func transitions(on date: Date) -> [PhaseChange] {
-        if settings.mode == .solar,
-           let day = solarDay(for: date), let sunrise = day.sunrise, let sunset = day.sunset {
+        transitions(on: date, sun: settings.mode == .solar ? solarDay(for: date) : nil)
+    }
+
+    private func transitions(on date: Date, sun: SolarDay?) -> [PhaseChange] {
+        if let day = sun, let sunrise = day.sunrise, let sunset = day.sunset {
             return Phase.allCases.map { phase in
                 let base = phase == .morning || phase == .day ? sunrise : sunset
                 let offset = settings.solarOffsets[phase] ?? ScheduleSettings.defaultSolarOffsets[phase]!
                 return PhaseChange(phase: phase, date: base.addingTimeInterval(Double(offset) * 60))
             }
         }
+        // Built from components because `date(bySettingHour:)` can jump to the next day
+        // when daylight saving time skips the requested time.
+        var parts = calendar.dateComponents([.era, .year, .month, .day], from: date)
         return Phase.allCases.compactMap { phase in
             let minutes = settings.fixedMinutes[phase] ?? ScheduleSettings.defaultFixedMinutes[phase]!
-            return calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: date)
-                .map { PhaseChange(phase: phase, date: $0) }
+            parts.hour = minutes / 60
+            parts.minute = minutes % 60
+            return calendar.date(from: parts).map { PhaseChange(phase: phase, date: $0) }
         }
     }
 
-    /// False when the offsets or times put the phases out of Morning, Day, Evening, Night order.
+    /// False when the offsets or times put the phases out of Morning, Day, Evening, Night order,
+    /// or push Night past the next Morning.
     public func isInOrder(on date: Date) -> Bool {
-        let dates = transitions(on: date).map(\.date)
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: date) else { return true }
+        let dates = (transitions(on: date) + transitions(on: tomorrow).prefix(1)).map(\.date)
         return zip(dates, dates.dropFirst()).allSatisfy { $0 < $1 }
     }
 
@@ -96,11 +105,43 @@ public struct Schedule: Sendable {
     }
 
     private func timeline(around now: Date) -> [PhaseChange] {
-        (-2...2)
-            .compactMap { calendar.date(byAdding: .day, value: $0, to: now) }
-            .flatMap(transitions(on:))
-            .sorted { $0.date < $1.date }
+        // Counting days from one solar noon keeps them consecutive, even for a city so far away
+        // that its noon falls near midnight here.
+        let noon = settings.mode == .solar ? solarDay(for: now)?.solarNoon : nil
+        let changes = (-2...2).flatMap { offset -> [PhaseChange] in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: now) else { return [] }
+            guard let noon, let place = settings.place else { return transitions(on: date, sun: nil) }
+            let anchor = noon.addingTimeInterval(Double(offset) * 86_400)
+            return transitions(on: date, sun: SolarCalculator.solarDay(near: anchor, at: place.coordinate))
+        }
+        let order = Phase.allCases
+        let sorted = changes.sorted {
+            ($0.date, order.firstIndex(of: $0.phase)!) < ($1.date, order.firstIndex(of: $1.phase)!)
+        }
+        // When phases share a time only the last one ever shows.
+        return sorted.enumerated()
+            .filter { $0.offset == sorted.count - 1 || sorted[$0.offset + 1].date != $0.element.date }
+            .map(\.element)
     }
+
+    /// What automatic switching should do at `now`. Paused means do nothing at all.
+    public func decision(at now: Date, last: SwitchRecord?, isAutomatic: Bool) -> SwitchDecision {
+        guard isAutomatic else { return SwitchDecision(due: nil, nextCheck: nil) }
+        let due = current(at: now).flatMap { SwitchRecord.needsSwitch(to: $0, last: last) ? $0 : nil }
+        var check = next(after: now)?.date
+        // Still due means it couldn't be applied, for example because it isn't downloaded yet.
+        if due != nil { check = min(check ?? .distantFuture, now.addingTimeInterval(SwitchDecision.retryInterval)) }
+        return SwitchDecision(due: due, nextCheck: check)
+    }
+}
+
+public struct SwitchDecision: Equatable, Sendable {
+    public static let retryInterval: TimeInterval = 600
+
+    /// The transition that should be applied now, if any.
+    public let due: PhaseChange?
+    /// When to look again. Nil when paused.
+    public let nextCheck: Date?
 }
 
 /// Remembers the last switch so a wallpaper picked by hand survives until the next transition.

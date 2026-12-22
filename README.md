@@ -67,7 +67,7 @@ git clone https://github.com/Paarth2006/Walldrift.git
 open Walldrift/Walldrift/Walldrift.xcodeproj
 ```
 
-Press **Command-R**, then look for the horizon icon with two pause bars in your menu bar. There's no window, and nothing changes until you say so.
+Press **Command-R**, then look for the small arched window with a moon in your menu bar. It's an outline while paused, and solid when switching is on. There's no window, and nothing changes until you say so.
 
 For everyday use, choose **Product > Show Build Folder in Finder**, copy `Walldrift.app` from `Products/Debug` to Applications, and open that copy before turning on **Launch at login**.
 
@@ -127,7 +127,7 @@ cd Walldrift/WalldriftCore && swift test
 
 ## ✅ Tested, and not yet
 
-- **Unit tests:** 22 tests cover sun times, schedules, backups, damaged files and rollback, using temporary folders.
+- **Unit tests:** 45 tests cover sun times, daylight saving, schedules, pausing, backups, damaged files and rollback, using temporary folders.
 - **Real switching:** tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
 - **The app itself:** in the same virtual machine, the menu, city search, notifications and Safe Test worked, and Evening became Night by itself at the scheduled time.
 - **Not yet:** a physical Mac, several displays or Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real.

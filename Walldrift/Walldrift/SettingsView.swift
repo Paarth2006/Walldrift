@@ -98,6 +98,7 @@ struct ScheduleTab: View {
                         Text("\(transition.phase.name) offset")
                     }
                     .labelsHidden()
+                    .accessibilityValue(offsetText(transition.phase))
                     Text(offsetText(transition.phase)).font(.caption).foregroundStyle(.secondary)
                 }
             }

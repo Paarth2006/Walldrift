@@ -19,6 +19,9 @@ struct MenuView: View {
         .padding(14)
         .frame(width: 320)
         .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await model.refresh() }
+        }
     }
 
     // The wallpaper itself carries the color; everything around it stays neutral.
@@ -104,6 +107,8 @@ struct MenuView: View {
             Spacer()
             Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
+                // Quitting mid-switch could leave the settings file and the screen disagreeing.
+                .disabled(model.isSwitching)
         }
         .buttonStyle(.glass)
     }
