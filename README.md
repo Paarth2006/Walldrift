@@ -19,15 +19,15 @@ Walldrift is a small menu bar app that changes Apple's live wallpapers as your d
 
 ## 📸 Screenshots
 
-| On, following the sun | Paused, the way it first opens |
+| Evening | Night, after it switched by itself |
 |:---:|:---:|
-| <img src="docs/menu-dark.png" width="320" alt="Menu in dark mode showing Golden Gate Day, the next switch at 4:44 PM, and sunrise and sunset times"> | <img src="docs/menu-paused.png" width="320" alt="Menu in light mode with automatic switching paused"> |
+| <img src="docs/menu-evening.png" width="320" alt="Menu showing Tahoe Evening with automatic switching on"> | <img src="docs/menu-night.png" width="320" alt="Menu showing Tahoe Night, the next switch at 6:40 AM, and sunrise and sunset times"> |
 
 | Choose your wallpapers | Follow the sun |
 |:---:|:---:|
 | <img src="docs/wallpapers.png" width="380" alt="Wallpaper settings with a Golden Gate set"> | <img src="docs/schedule.png" width="300" alt="Schedule settings for New Delhi with sunrise, sunset and offset sliders"> |
 
-<sub>Shown with sample data.</sub>
+<sub>The menu is running on macOS 27.3.1 in a virtual machine. The settings are shown with sample data.</sub>
 
 ## 💭 The origin story
 
@@ -127,8 +127,10 @@ cd Walldrift/WalldriftCore && swift test
 
 ## ✅ Tested, and not yet
 
-- **Tested:** 22 unit tests cover sun times, schedules, backups, damaged files and rollback, using temporary folders.
-- **Not yet:** switching the real desktop. I'm testing that in a macOS virtual machine first, because of the one rule above.
+- **Unit tests:** 22 tests cover sun times, schedules, backups, damaged files and rollback, using temporary folders.
+- **Real switching:** tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
+- **The app itself:** in the same virtual machine, the menu, city search, notifications and Safe Test worked, and Evening became Night by itself at the scheduled time.
+- **Not yet:** a physical Mac, several displays or Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real.
 
 A future macOS update could change how wallpapers are stored. Walldrift should then refuse to make changes rather than guess.
 

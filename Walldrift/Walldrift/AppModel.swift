@@ -283,6 +283,7 @@ final class AppModel {
     func setNotifies(_ enabled: Bool) {
         Task {
             var allowed = enabled
+            errorMessage = nil
             if enabled {
                 allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) ?? false
                 if !allowed { errorMessage = "Allow notifications for Walldrift in System Settings > Notifications." }
