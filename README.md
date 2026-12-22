@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🌅 Walldrift
+<img src="docs/icon.png" width="128" alt="Walldrift icon: a low sun, an arc of light and mountains over a lake">
+
+# Walldrift
 
 ### Your Mac, living the same day you are.
 
@@ -25,7 +27,7 @@ Walldrift is a small menu bar app that changes Apple's live wallpapers as your d
 |:---:|:---:|
 | <img src="docs/wallpapers.png" width="380" alt="Wallpaper settings with a Golden Gate set"> | <img src="docs/schedule.png" width="300" alt="Schedule settings for New Delhi with sunrise, sunset and offset sliders"> |
 
-<sub>Rendered offscreen with sample data. In the running app, the menu buttons use Liquid Glass.</sub>
+<sub>Shown with sample data.</sub>
 
 ## 💭 The origin story
 
@@ -65,7 +67,7 @@ git clone https://github.com/Paarth2006/Walldrift.git
 open Walldrift/Walldrift/Walldrift.xcodeproj
 ```
 
-Press **Command-R**, then look for the pause icon in your menu bar. There's no window, and nothing changes until you say so.
+Press **Command-R**, then look for the horizon icon with two pause bars in your menu bar. There's no window, and nothing changes until you say so.
 
 For everyday use, choose **Product > Show Build Folder in Finder**, copy `Walldrift.app` from `Products/Debug` to Applications, and open that copy before turning on **Launch at login**.
 
@@ -142,7 +144,6 @@ If anything ever looks wrong, choose any wallpaper in **System Settings > Wallpa
 
 - Apple, for wallpapers worth building an app around. The videos belong to Apple and aren't included here.
 - NOAA, for publishing the solar equations.
-- [Claude Code](https://claude.com/claude-code), which I built this with.
 
 <div align="center">
 <br>
