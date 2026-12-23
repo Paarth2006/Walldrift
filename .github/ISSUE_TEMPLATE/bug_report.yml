@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in Walldrift isn't working
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. If your desktop looks wrong right now, choose any wallpaper in **System Settings > Wallpaper**, and macOS writes its own settings again.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I make it happen?
+      placeholder: |
+        1. Turn on Automatic Switching
+        2. Close the lid before sunset
+        3. Open it after sunset
+    validations:
+      required: true
+  - type: textarea
+    id: debug-info
+    attributes:
+      label: Debug info
+      description: In Walldrift, open **Settings > General**, click **Copy Debug Info** and paste it here. It includes your app and macOS versions, and leaves out your location and your name. If the app won't open, type both versions instead.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - It happened once
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, several displays or Spaces, or whether it began after a macOS update. This is public, so check that screenshots don't show anything private.

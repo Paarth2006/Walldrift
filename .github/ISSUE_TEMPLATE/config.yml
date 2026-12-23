@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Ask a question
+    url: https://github.com/Paarth2006/Walldrift/discussions
+    about: Questions and general chat about Walldrift.
+  - name: Report a security problem
+    url: https://github.com/Paarth2006/Walldrift/security/policy
+    about: Please report these privately, not in a public issue.
