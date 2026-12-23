@@ -66,6 +66,9 @@ struct ScheduleTab: View {
                     .disabled(model.isLocating)
                 if model.isLocating { ProgressView().controlSize(.small) }
             }
+            if model.locationBlocked {
+                WarningLabel(message: "Location access is off, so your last known place is used.")
+            }
         }
     }
 
@@ -203,13 +206,14 @@ struct WallpapersTab: View {
                 Text("To download a wallpaper, click it in System Settings and wait for it to finish.")
             }
             Section {
-                LabeledContent("Saved", value: model.status.backupDate?.formatted(date: .abbreviated, time: .shortened)
-                               ?? "Before the first switch")
+                LabeledContent("Saved", value: backupText)
                 HStack {
                     Button("Restore Backup…") { confirmsRestore = true }
+                        .disabled(!hasIntactBackup || model.isSwitching)
+                    // Also the way out when the backup is damaged or missing.
                     Button("Replace Backup…") { confirmsReplace = true }
+                        .disabled(model.status.backup == .none || model.isSwitching)
                 }
-                .disabled(model.status.backupDate == nil || model.isSwitching)
             } header: {
                 Text("Backup of Your Wallpaper Settings")
             }
@@ -225,6 +229,19 @@ struct WallpapersTab: View {
             Button("Replace", role: .destructive) { model.replaceBackup() }
         } message: {
             Text("The earlier backup can’t be recovered.")
+        }
+    }
+
+    private var hasIntactBackup: Bool {
+        if case .intact = model.status.backup { true } else { false }
+    }
+
+    private var backupText: String {
+        switch model.status.backup {
+        case .none: "Before the first switch"
+        case .intact(let date): date.formatted(date: .abbreviated, time: .shortened)
+        case .damaged: "Damaged"
+        case .missing: "Missing"
         }
     }
 
@@ -265,13 +282,21 @@ struct WallpapersTab: View {
 
 struct GeneralTab: View {
     @Environment(AppModel.self) private var model
+    @State private var hasCopied = false
 
     var body: some View {
         @Bindable var model = model
         Form {
             Section {
                 Toggle("Automatic switching", isOn: $model.isAutomatic)
-                Toggle("Launch at login", isOn: Binding { model.launchesAtLogin } set: { model.setLaunchesAtLogin($0) })
+                Toggle("Launch at login", isOn: Binding { model.loginItem != .off } set: { model.setLaunchesAtLogin($0) })
+                if model.loginItem == .needsApproval {
+                    LabeledContent {
+                        Button("Open Settings…") { model.openLoginItemSettings() }
+                    } label: {
+                        WarningLabel(message: "Allow Walldrift in System Settings to finish turning this on.")
+                    }
+                }
                 Toggle("Notify when the wallpaper changes",
                        isOn: Binding { model.notifies } set: { model.setNotifies($0) })
                 if model.notificationsBlocked {
@@ -303,6 +328,20 @@ struct GeneralTab: View {
             } footer: {
                 Text("Checks each switch without changing your wallpaper. To switch for real, use the menu bar buttons.")
             }
+            Section {
+                Button(hasCopied ? "Copied" : "Copy Debug Info", systemImage: hasCopied ? "checkmark" : "doc.on.doc") {
+                    model.copyDebugInfo()
+                    hasCopied = true
+                }
+                .task(id: hasCopied) {
+                    try? await Task.sleep(for: .seconds(2))
+                    hasCopied = false
+                }
+            } header: {
+                Text("Help")
+            } footer: {
+                Text("A summary for bug reports. It leaves out your location and your name.")
+            }
             ErrorSection()
         }
         .formStyle(.grouped)
@@ -313,6 +352,12 @@ private struct ErrorSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if let message = model.switchProblem {
+            Section {
+                WarningLabel(message: message)
+                Button("Try Again", action: model.tryAgain)
+            }
+        }
         if let message = model.errorMessage {
             Section {
                 WarningLabel(message: message)

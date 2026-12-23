@@ -6,6 +6,9 @@ public struct WallpaperPaths: Sendable {
     public let videos: URL
     public let thumbnails: URL
     public let backup: URL
+    public let backupChecksum: URL
+    /// The previous settings, kept only while a switch is in progress.
+    public let journal: URL
 
     /// There is deliberately no default: tests must pass a throwaway folder.
     public init(wallpaperRoot: URL, backupFolder: URL) {
@@ -14,40 +17,18 @@ public struct WallpaperPaths: Sendable {
         videos = wallpaperRoot.appending(path: "aerials/videos")
         thumbnails = wallpaperRoot.appending(path: "aerials/thumbnails")
         backup = backupFolder.appending(path: "Index.backup.plist")
-    }
-}
-
-/// Restarts the process that draws the wallpaper. The real one lives in the app target,
-/// so nothing in this package can touch a running system process.
-public protocol WallpaperRestarting: Sendable {
-    /// Returns true once a fresh wallpaper process is running.
-    func restart() async -> Bool
-}
-
-public enum WallpaperError: LocalizedError, Equatable {
-    case unreadableIndex
-    case unsupportedLayout
-    case notDownloaded(String)
-    case noBackup
-    case invalidBackup
-    case rolledBack
-    case rollbackFailed
-
-    public var errorDescription: String? {
-        switch self {
-        case .unreadableIndex: "The macOS wallpaper settings file couldn’t be read. Nothing was changed."
-        case .unsupportedLayout: "The macOS wallpaper settings have an unfamiliar layout. Nothing was changed."
-        case .notDownloaded(let name): "\(name) isn’t downloaded. Nothing was changed."
-        case .noBackup: "There is no backup to restore."
-        case .invalidBackup: "The backup is damaged, so nothing was changed. Use Replace Backup in Settings to save a new one."
-        case .rolledBack: "macOS didn’t accept the change, so your previous wallpaper settings were put back."
-        case .rollbackFailed: "The change failed and couldn’t be undone automatically. Choose a wallpaper in System Settings."
-        }
+        backupChecksum = backupFolder.appending(path: "Index.backup.sha256")
+        journal = backupFolder.appending(path: "Switch.journal.plist")
     }
 }
 
 public enum SwitchOutcome: Equatable, Sendable {
     case switched, alreadyActive
+}
+
+/// Steps after the new settings are written.
+public enum SwitchStage: Sendable {
+    case verifying, rollingBack
 }
 
 public struct StoreStatus: Equatable, Sendable {
@@ -57,60 +38,54 @@ public struct StoreStatus: Equatable, Sendable {
     public var videos: [Wallpaper: URL] = [:]
     public var downloaded: Set<Wallpaper> { Set(videos.keys) }
     public var thumbnails: [Wallpaper: URL] = [:]
-    public var backupDate: Date?
+    public var backup = BackupHealth.none
+    /// Anything that would stop every switch. Nothing is written while this is set.
+    public var problem: WallpaperError?
 
     public init() {}
 }
 
 public actor WallpaperStore {
+    public typealias Progress = @Sendable (SwitchStage) async -> Void
+
     public let paths: WallpaperPaths
     private let restarter: any WallpaperRestarting
+    private let files: any FileAccess
+    private let clock: any WallClock
+    private let vault: BackupVault
+    private var library: AssetLibrary
     private var isBusy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    public init(paths: WallpaperPaths, restarter: any WallpaperRestarting) {
+    public init(paths: WallpaperPaths, restarter: any WallpaperRestarting,
+                files: any FileAccess = DiskFiles(), clock: any WallClock = SystemClock()) {
         self.paths = paths
         self.restarter = restarter
+        self.files = files
+        self.clock = clock
+        vault = BackupVault(backup: paths.backup, checksum: paths.backupChecksum, files: files)
+        library = AssetLibrary(paths: paths, files: files)
     }
 
     // MARK: Reading
 
     public func status() -> StoreStatus {
-        let ids = assetIDs()
         var status = StoreStatus()
+        var active: Set<String> = []
+        do { active = try readIndex().editor.activeAssetIDs } catch { status.problem = error as? WallpaperError }
         for wallpaper in Catalog.all {
-            if isDownloaded(ids[wallpaper]!) { status.videos[wallpaper] = video(ids[wallpaper]!) }
-            let file = paths.thumbnails.appending(path: "\(ids[wallpaper]!).png")
-            if FileManager.default.fileExists(atPath: file.path) { status.thumbnails[wallpaper] = file }
+            // Pictures are harmless, so they may use the known ID when Apple's list can't be read.
+            let id = try? library.assetID(for: wallpaper)
+            status.thumbnails[wallpaper] = library.thumbnail(id ?? wallpaper.knownAssetID)
+            guard let id else { continue }
+            status.videos[wallpaper] = library.video(id)
+            if active == [id] { status.active = wallpaper }
         }
-        if let data = try? Data(contentsOf: paths.index),
-           let active = try? IndexEditor(data: data).activeAssetIDs, active.count == 1 {
-            status.active = Catalog.all.first { ids[$0] == active.first }
+        status.backup = vault.health
+        if status.problem == nil {
+            status.problem = library.manifest() == .unfamiliar ? .unsupportedManifest : status.backup.problem
         }
-        status.backupDate = (try? FileManager.default.attributesOfItem(atPath: paths.backup.path))?[.modificationDate] as? Date
         return status
-    }
-
-    public func assetIDs() -> [Wallpaper: String] {
-        struct Manifest: Decodable {
-            struct Asset: Decodable {
-                let id: String
-                let shotID: String?
-            }
-            let assets: [Asset]
-        }
-        let assets = (try? Data(contentsOf: paths.manifest))
-            .flatMap { try? JSONDecoder().decode(Manifest.self, from: $0) }?.assets ?? []
-        return Dictionary(uniqueKeysWithValues: Catalog.all.map { wallpaper in
-            (wallpaper, assets.first { $0.shotID == wallpaper.id }?.id ?? wallpaper.knownAssetID)
-        })
-    }
-
-    private func video(_ id: String) -> URL { paths.videos.appending(path: "\(id).mov") }
-
-    private func isDownloaded(_ id: String) -> Bool {
-        let size = (try? FileManager.default.attributesOfItem(atPath: video(id).path))?[.size] as? Int ?? 0
-        return size > 0
     }
 
     /// Runs every check a real switch runs, in memory only. Writes nothing and restarts nothing.
@@ -120,85 +95,111 @@ public actor WallpaperStore {
 
     // MARK: Writing
 
-    public func apply(_ wallpaper: Wallpaper) async throws -> SwitchOutcome {
+    public func apply(_ wallpaper: Wallpaper, progress: Progress = { _ in }) async throws -> SwitchOutcome {
         await acquire()
         defer { release() }
         guard let change = try preparedChange(for: wallpaper) else { return .alreadyActive }
-        try createBackupIfNeeded(from: change.original)
-        try await commit(change.updated, replacing: change.original)
+        try vault.prepare(original: change.original)
+        try await commit(change.updated, replacing: change.original, progress: progress)
         return .switched
     }
 
-    public func restoreBackup() async throws {
+    public func restoreBackup(progress: Progress = { _ in }) async throws {
         await acquire()
         defer { release() }
-        guard hasBackup else { throw WallpaperError.noBackup }
-        guard let backup = validBackup() else { throw WallpaperError.invalidBackup }
+        let backup = try vault.read()
         // A missing or damaged settings file is exactly when a restore matters most.
-        let original = try? Data(contentsOf: paths.index)
+        let original = try? files.read(paths.index)
         guard original != backup else { return }
-        try FileManager.default.createDirectory(
-            at: paths.index.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try await commit(backup, replacing: original)
+        try await commit(backup, replacing: original, progress: progress)
     }
 
     /// Replaces the saved backup with the current settings.
     public func replaceBackup() async throws {
         await acquire()
         defer { release() }
-        guard let data = try? Data(contentsOf: paths.index) else { throw WallpaperError.unreadableIndex }
-        _ = try IndexEditor(data: data)
-        try writeBackup(data)
+        try vault.write(readIndex().data)
+    }
+
+    /// Finishes a switch that was cut short because the app was killed or the Mac lost power.
+    /// Otherwise the settings file and the desktop could disagree until the next login.
+    public func recoverInterruptedSwitch() async throws {
+        await acquire()
+        defer { release() }
+        files.removeLeftovers(of: paths.index)
+        guard let previous = try? files.read(paths.journal) else { return }
+        // Removed first, so a crash here can't turn into a restart at every launch.
+        try? files.remove(paths.journal)
+        Log.store.notice("Recovering an interrupted switch")
+        if (try? readIndex()) == nil {
+            guard (try? IndexEditor(data: previous)) != nil, (try? await writeAndConfirm(previous)) == true
+            else { throw WallpaperError.rollbackFailed }
+        } else {
+            _ = await restarter.restart()
+        }
+    }
+
+    private func readIndex() throws -> (data: Data, editor: IndexEditor) {
+        guard let data = try? files.read(paths.index) else { throw WallpaperError.unreadableIndex }
+        return (data, try IndexEditor(data: data))
     }
 
     /// Returns nil if the wallpaper is already active.
     private func preparedChange(for wallpaper: Wallpaper) throws -> (original: Data, updated: Data)? {
-        guard let original = try? Data(contentsOf: paths.index) else { throw WallpaperError.unreadableIndex }
-        let id = assetIDs()[wallpaper]!
-        guard isDownloaded(id) else { throw WallpaperError.notDownloaded(wallpaper.name) }
-        var editor = try IndexEditor(data: original)
+        var (original, editor) = try readIndex()
+        let id = try library.assetID(for: wallpaper)
+        guard library.video(id) != nil else { throw WallpaperError.notDownloaded(wallpaper.name) }
         if editor.activeAssetIDs == [id] { return nil }
-        // Never change anything while the only way back is damaged.
-        if hasBackup, validBackup() == nil { throw WallpaperError.invalidBackup }
-        try editor.setAsset(id)
+        // Never change anything while the only way back is damaged or gone.
+        if let problem = vault.health.problem { throw problem }
+        try editor.setAsset(id, at: clock.now)
         let updated = try editor.serialized()
         guard try IndexEditor(data: updated).activeAssetIDs == [id] else { throw WallpaperError.unsupportedLayout }
         return (original, updated)
     }
 
-    /// Writes atomically, restarts, then checks the result. Puts the old file back on failure.
-    private func commit(_ data: Data, replacing original: Data?) async throws {
-        if try await writeAndConfirm(data) { return }
-        guard let original, (try? await writeAndConfirm(original)) == true else { throw WallpaperError.rollbackFailed }
+    /// Writes, restarts, then checks the result. Puts the old file back on failure.
+    private func commit(_ data: Data, replacing original: Data?, progress: Progress) async throws {
+        if let original {
+            // Someone may have picked a wallpaper in System Settings since the file was read.
+            guard (try? files.read(paths.index)) == original else { throw WallpaperError.changedElsewhere }
+            do { try files.replace(paths.journal, with: original) } catch { throw WallpaperError.writeFailed }
+        }
+        defer { try? files.remove(paths.journal) }
+
+        do {
+            if try await writeAndConfirm(data, progress: progress) { return }
+        } catch {
+            Log.store.error("Couldn’t write the wallpaper settings: \(error.localizedDescription, privacy: .private)")
+            throw WallpaperError.writeFailed
+        }
+        Log.store.error("Switch failed verification, rolling back")
+        await progress(.rollingBack)
+        guard let original, (try? await writeAndConfirm(original)) == true else {
+            Log.store.fault("Rollback failed")
+            throw WallpaperError.rollbackFailed
+        }
         throw WallpaperError.rolledBack
     }
 
     /// True once the wallpaper process has restarted and the file still holds the same wallpapers.
-    private func writeAndConfirm(_ data: Data) async throws -> Bool {
-        try data.write(to: paths.index, options: .atomic)
-        guard await restarter.restart(), let written = try? Data(contentsOf: paths.index) else { return false }
+    private func writeAndConfirm(_ data: Data, progress: Progress = { _ in }) async throws -> Bool {
+        try files.replace(paths.index, with: data)
+        guard await restarter.restart() else { return false }
+        await progress(.verifying)
+        for attempt in 0..<4 {
+            if attempt > 0 { await clock.sleep(until: clock.now.addingTimeInterval(0.5)) }
+            if holds(data) { return true }
+        }
+        return false
+    }
+
+    /// macOS may rewrite the file, so this compares the wallpapers rather than the bytes.
+    private func holds(_ data: Data) -> Bool {
+        guard let written = try? files.read(paths.index) else { return false }
         if written == data { return true }
-        // macOS may rewrite the file, so compare the wallpapers rather than the bytes.
         guard let expected = try? IndexEditor(data: data).activeAssetIDs else { return false }
         return (try? IndexEditor(data: written).activeAssetIDs) == expected
-    }
-
-    private var hasBackup: Bool { FileManager.default.fileExists(atPath: paths.backup.path) }
-
-    private func validBackup() -> Data? {
-        guard let data = try? Data(contentsOf: paths.backup), (try? IndexEditor(data: data)) != nil else { return nil }
-        return data
-    }
-
-    private func createBackupIfNeeded(from data: Data) throws {
-        guard !hasBackup else { return }
-        try writeBackup(data)
-    }
-
-    private func writeBackup(_ data: Data) throws {
-        try FileManager.default.createDirectory(
-            at: paths.backup.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: paths.backup, options: .atomic)
     }
 
     // Actors are re-entrant across `await`, so writes take an explicit turn.

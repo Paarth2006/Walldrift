@@ -14,12 +14,21 @@ enum LocationError: LocalizedError {
     }
 }
 
-final class LocationService {
+protocol LocationProviding: AnyObject {
+    var isAuthorized: Bool { get }
+    var isDenied: Bool { get }
+    func currentPlace() async throws -> Place
+    func places(matching text: String) async throws -> [Place]
+}
+
+final class LocationService: LocationProviding {
     private let manager = CLLocationManager()
 
     var isAuthorized: Bool {
         manager.authorizationStatus == .authorizedAlways
     }
+
+    var isDenied: Bool { [.denied, .restricted].contains(manager.authorizationStatus) }
 
     func currentPlace() async throws -> Place {
         manager.requestWhenInUseAuthorization()
@@ -36,7 +45,7 @@ final class LocationService {
         let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let item = try? await MKReverseGeocodingRequest(location: location)?.mapItems.first
         return Place(name: item?.addressRepresentations?.cityWithContext ?? "Current Location",
-                     coordinate: coordinate, isCurrentLocation: true)
+                     coordinate: coordinate.rounded, isCurrentLocation: true)
     }
 
     func places(matching text: String) async throws -> [Place] {
@@ -56,7 +65,9 @@ final class LocationService {
             if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted {
                 throw LocationError.denied
             }
-            if let point = update.location?.coordinate {
+            // A negative accuracy marks a fix that means nothing.
+            if let location = update.location, location.horizontalAccuracy >= 0 {
+                let point = location.coordinate
                 return Coordinate(latitude: point.latitude, longitude: point.longitude)
             }
         }

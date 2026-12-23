@@ -262,4 +262,57 @@ private func isClose(_ a: Date?, _ b: String, minutes: Double = 2) -> Bool {
         let late = date("2026-12-22T19:55:00+05:30")
         #expect(schedule.decision(at: late, last: last, isAutomatic: true).nextCheck == date("2026-12-22T20:00:00+05:30"))
     }
+
+    /// Sunrise and sunset stay in order, within a day of noon, all year, everywhere below the polar circles.
+    @Test(arguments: [("Pacific/Kiritimati", 1.87, -157.4), ("Pacific/Pago_Pago", -14.27, -170.7), ("Asia/Kathmandu", 27.72, 85.32),
+                      ("America/St_Johns", 47.56, -52.71), ("Pacific/Auckland", -36.85, 174.76), ("UTC", 0, 0)])
+    func sunTimesMatchTheLocalDayAtAnyOffset(zone: String, latitude: Double, longitude: Double) {
+        let calendar = calendar(zone)
+        let schedule = solar(latitude, longitude, zone)
+        let start = calendar.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 12))!
+        for offset in 0..<365 {
+            let day = calendar.date(byAdding: .day, value: offset, to: start)!
+            let sun = schedule.solarDay(for: day)!
+            guard let sunrise = sun.sunrise, let sunset = sun.sunset else { Issue.record("no sun on \(day)"); return }
+            #expect(sunrise < sun.solarNoon && sun.solarNoon < sunset)
+            #expect(calendar.isDate(sunrise, inSameDayAs: day) && calendar.isDate(sunset, inSameDayAs: day), "\(day)")
+        }
+    }
+
+    /// A clock change moves the wall time of sunrise by an hour, but not the moment itself.
+    @Test(arguments: ["2026-03-08", "2026-11-01"])
+    func clockChangesDoNotMoveTheSun(day: String) {
+        let newYork = solar(40.71, -74.01, "America/New_York")
+        let noon = date("\(day)T17:00:00Z")
+        let before = newYork.solarDay(for: noon - 86_400)!.sunrise!
+        let after = newYork.solarDay(for: noon)!.sunrise!
+        #expect(abs(after.timeIntervalSince(before) - 86_400) < 180)
+    }
+
+    @Test func polarSeasonsFallBackToFixedTimesAndComeBack() {
+        let schedule = solar(69.65, 18.96, "Europe/Oslo")
+        #expect(schedule.usesFixedFallback(on: date("2026-12-22T11:00:00Z")))
+        #expect(schedule.usesFixedFallback(on: date("2026-06-21T11:00:00Z")))
+        #expect(!schedule.usesFixedFallback(on: date("2026-03-20T11:00:00Z")))
+        // Through the whole year, including the days the sun returns, there is always a next switch.
+        var now = date("2026-01-01T00:00:00Z")
+        while now < date("2027-01-01T00:00:00Z") {
+            guard let next = schedule.next(after: now), next.date > now, next.date.timeIntervalSince(now) < 36 * 3600 else {
+                Issue.record("no next switch after \(now)")
+                return
+            }
+            now = next.date
+        }
+    }
+
+    @Test(arguments: [Double.nan, .infinity, 91, -200])
+    func damagedCoordinatesFallBackToFixedTimes(latitude: Double) {
+        let schedule = solar(latitude, 10, "UTC")
+        #expect(schedule.usesFixedFallback(on: date("2026-06-21T12:00:00Z")))
+        #expect(schedule.next(after: date("2026-06-21T12:00:00Z"))?.phase == .evening)
+    }
+
+    @Test func currentLocationIsKeptOnlyToAboutAKilometre() {
+        #expect(Coordinate(latitude: 30.316495, longitude: 78.032188).rounded == Coordinate(latitude: 30.32, longitude: 78.03))
+    }
 }

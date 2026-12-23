@@ -8,6 +8,14 @@ public struct Coordinate: Codable, Hashable, Sendable {
         self.latitude = latitude
         self.longitude = longitude
     }
+
+    /// False for damaged settings, which would otherwise turn into meaningless times.
+    public var isValid: Bool { (-90...90).contains(latitude) && (-180...180).contains(longitude) }
+
+    /// Rounded to about a kilometre: plenty for sun times, and no more precise than needed to keep.
+    public var rounded: Coordinate {
+        Coordinate(latitude: (latitude * 100).rounded() / 100, longitude: (longitude * 100).rounded() / 100)
+    }
 }
 
 /// Events are nil when the sun never crosses that altitude (polar day or night).

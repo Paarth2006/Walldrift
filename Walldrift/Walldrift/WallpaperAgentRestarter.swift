@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WalldriftCore
 
 /// Asks the current user's WallpaperAgent to quit so launchd starts a fresh copy.
@@ -10,7 +11,8 @@ nonisolated struct WallpaperAgentRestarter: WallpaperRestarting {
 
         if await waitForNewAgent(replacing: old, seconds: 5) { return true }
         // launchd normally restarts it on its own. Start it explicitly if it didn't.
-        _ = run("/bin/launchctl", ["kickstart", "gui/\(getuid())/com.apple.wallpaper.agent"])
+        Log.app.notice("WallpaperAgent didn’t come back by itself")
+        startAgent()
         return await waitForNewAgent(replacing: old, seconds: 8)
     }
 
@@ -26,21 +28,35 @@ nonisolated struct WallpaperAgentRestarter: WallpaperRestarting {
         return false
     }
 
-    private func agentPIDs() -> Set<pid_t> {
-        let output = run("/usr/bin/pgrep", ["-x", "-U", "\(getuid())", "WallpaperAgent"])
-        return Set(output.split(whereSeparator: \.isNewline).compactMap { pid_t($0) })
+    /// Matches the full path of Apple's process, so nothing else with the same name is ever signalled.
+    func agentPIDs() -> Set<pid_t> {
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        return Set(pids.prefix(max(Int(count), 0)).filter { $0 > 0 && isAgent($0) })
     }
 
-    private func run(_ tool: String, _ arguments: [String]) -> String {
+    private func isAgent(_ pid: pid_t) -> Bool {
+        var path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &path, UInt32(path.count))
+        guard length > 0 else { return false }
+        let name = String(decoding: path.prefix(Int(length)), as: UTF8.self)
+        guard name.hasPrefix("/System/"), name.hasSuffix("/WallpaperAgent") else { return false }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_uid == getuid()
+    }
+
+    private func startAgent() {
         let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(filePath: tool)
-        process.arguments = arguments
-        process.standardOutput = pipe
+        process.executableURL = URL(filePath: "/bin/launchctl")
+        process.arguments = ["kickstart", "gui/\(getuid())/com.apple.wallpaper.agent"]
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return "" }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(decoding: data, as: UTF8.self)
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            Log.app.error("launchctl didn’t run: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }

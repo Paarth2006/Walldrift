@@ -12,8 +12,13 @@ struct MenuView: View {
             automaticToggle
             if model.schedule.mode == .solar { sunTimes }
             phaseButtons
-            if let message = model.errorMessage {
-                WarningLabel(message: message).font(.callout)
+            if let message = model.switchProblem {
+                VStack(alignment: .leading, spacing: 8) {
+                    WarningLabel(message: message)
+                    Button("Try Again", action: model.tryAgain).buttonStyle(.glass)
+                }
+                .font(.callout)
+                .padding(.horizontal, 4)
             }
             footer
         }
@@ -67,6 +72,7 @@ struct MenuView: View {
 
     private var nextText: String {
         guard model.isAutomatic else { return "Paused. Your wallpaper won’t change." }
+        if model.needsAttention { return "On hold" }
         guard let next = model.next else { return "Nothing scheduled" }
         let time = next.date.formatted(date: .omitted, time: .shortened)
         return "\(model.wallpaper(for: next.phase).name) at \(time)"
@@ -83,7 +89,11 @@ struct MenuView: View {
             .monospacedDigit()
             .padding(.horizontal, 4)
         } else {
-            Label("Using fixed times until you choose a location in Settings.", systemImage: "location.slash")
+            Label(model.schedule.place == nil
+                  ? "Using fixed times until you choose a location in Settings."
+                  : "The sun doesn’t rise and set here today, so fixed times are used.",
+                  systemImage: model.schedule.place == nil ? "location.slash" : "sun.horizon")
+                .fixedSize(horizontal: false, vertical: true)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
@@ -154,19 +164,17 @@ private struct PhaseButton: View {
 /// The large preview. Apple's thumbnails are too small for it, so a frame of the video replaces
 /// the thumbnail once it's ready.
 private struct WallpaperPreview: View {
-    private static var frames: [URL: NSImage] = [:]
-
     @Environment(AppModel.self) private var model
     let wallpaper: Wallpaper?
     let phase: Phase
-    @State private var loaded: URL?
+    @State private var frame: NSImage?
 
     private var video: URL? { wallpaper.flatMap { model.status.videos[$0] } }
 
     var body: some View {
         WallpaperThumbnail(wallpaper: wallpaper, phase: phase, cornerRadius: 14)
             .overlay {
-                if let video, loaded == video, let frame = Self.frames[video] {
+                if let frame {
                     Color.clear
                         .overlay { Image(nsImage: frame).resizable().scaledToFill() }
                         .clipShape(.rect(cornerRadius: 14))
@@ -174,9 +182,10 @@ private struct WallpaperPreview: View {
                 }
             }
             .task(id: video) {
-                guard let video else { return }
-                if Self.frames[video] == nil { Self.frames[video] = await Self.frame(of: video) }
-                if !Task.isCancelled { loaded = video }
+                frame = video.flatMap { ImageCache.frames.object(forKey: $0 as NSURL) }
+                guard frame == nil, let video, let image = await Self.frame(of: video) else { return }
+                ImageCache.frames.setObject(image, forKey: video as NSURL)
+                if !Task.isCancelled { frame = image }
             }
     }
 
@@ -190,6 +199,25 @@ private struct WallpaperPreview: View {
     }
 }
 
+/// Keeps a few decoded pictures, and lets macOS take the memory back when it needs to.
+enum ImageCache {
+    static let frames = cache(limit: 2)
+    private static let thumbnails = cache(limit: Catalog.all.count)
+
+    static func thumbnail(_ url: URL) -> NSImage? {
+        if let image = thumbnails.object(forKey: url as NSURL) { return image }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        thumbnails.setObject(image, forKey: url as NSURL)
+        return image
+    }
+
+    private static func cache(limit: Int) -> NSCache<NSURL, NSImage> {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.countLimit = limit
+        return cache
+    }
+}
+
 struct WallpaperThumbnail: View {
     @Environment(AppModel.self) private var model
     let wallpaper: Wallpaper?
@@ -198,7 +226,7 @@ struct WallpaperThumbnail: View {
 
     var body: some View {
         Group {
-            if let wallpaper, let url = model.status.thumbnails[wallpaper], let image = NSImage(contentsOf: url) {
+            if let wallpaper, let url = model.status.thumbnails[wallpaper], let image = ImageCache.thumbnail(url) {
                 Color.clear.overlay { Image(nsImage: image).resizable().scaledToFill() }
             } else {
                 Rectangle().fill(phase.tint.gradient)

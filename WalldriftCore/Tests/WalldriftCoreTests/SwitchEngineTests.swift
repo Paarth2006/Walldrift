@@ -1,0 +1,340 @@
+import Foundation
+import Testing
+@testable import WalldriftCore
+
+/// The engine with real files in a temporary folder, a fake wallpaper process and a clock that
+/// only moves when told to. Nothing here waits for real time.
+@MainActor @Suite final class SwitchEngineTests {
+    let root = FileManager.default.temporaryDirectory.appending(path: "WalldriftEngine-\(UUID().uuidString)")
+    let paths: WallpaperPaths
+    let memory = MemoryDefaults()
+    let clock = ManualClock(at("12:00"))
+
+    /// Fixed times: Morning 6:00, Day 10:00, Evening 17:00, Night 20:00.
+    nonisolated static func at(_ time: String, day: Int = 22) -> Date {
+        try! Date("2026-12-\(day)T\(time):00Z", strategy: .iso8601)
+    }
+
+    init() throws {
+        paths = WallpaperPaths(wallpaperRoot: root.appending(path: "wallpaper"), backupFolder: root.appending(path: "backup"))
+        for folder in [paths.index.deletingLastPathComponent(), paths.videos] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        for phase in Phase.allCases { try movie.write(to: video(phase)) }
+        try index(.evening).write(to: paths.index)
+        memory.set(true, forKey: "isAutomatic")
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    private func video(_ phase: Phase) -> URL { paths.videos.appending(path: "\(phase.tahoe.knownAssetID).mov") }
+
+    private func index(_ phase: Phase) throws -> Data {
+        func encode(_ value: Any) throws -> Data { try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0) }
+        let choice: [String: Any] = ["Configuration": try encode(["assetID": phase.tahoe.knownAssetID]), "Files": [Any](),
+                                     "Provider": "com.apple.wallpaper.choice.aerials"]
+        return try encode(["AllSpacesAndDisplays": ["Linked": ["Content": ["Choices": [choice], "Shuffle": "$null"]]]])
+    }
+
+    private func makeEngine(_ restarter: FakeRestarter) -> SwitchEngine {
+        SwitchEngine(store: WallpaperStore(paths: paths, restarter: restarter, clock: InstantClock()), memory: memory, clock: clock)
+    }
+
+    private func started(_ restarter: FakeRestarter) async -> SwitchEngine {
+        let engine = makeEngine(restarter)
+        engine.start()
+        await engine.finish()
+        return engine
+    }
+
+    /// Moves the clock and waits for whatever the timer sets off.
+    private func advance(_ engine: SwitchEngine, to date: Date) async {
+        let timer = engine.timer
+        clock.set(date)
+        if let timer, clock.alarms.isEmpty { await timer.value }
+        await engine.finish()
+    }
+
+    /// Lets newly created tasks reach their first suspension.
+    private func letTasksStart() async { for _ in 0..<50 { await Task.yield() } }
+
+    // MARK: Normal days
+
+    @Test func followsAWholeDayWithOneTimer() async throws {
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        #expect(engine.status.active == Phase.day.tahoe)
+        #expect(engine.state == .scheduled(Self.at("17:00")))
+        for (time, day, phase, next) in [("17:00", 22, Phase.evening, Self.at("20:00")), ("20:00", 22, .night, Self.at("06:00", day: 23)),
+                                         ("06:00", 23, .morning, Self.at("10:00", day: 23))] {
+            await letTasksStart()
+            #expect(clock.alarms.count == 1)
+            await advance(engine, to: Self.at(time, day: day) + 0.5)
+            #expect(engine.status.active == phase.tahoe)
+            #expect(engine.state == .scheduled(next))
+        }
+        #expect(restarter.count == 4)
+    }
+
+    @Test func pausedDoesNothingAndHasNoTimer() async throws {
+        memory.set(false, forKey: "isAutomatic")
+        let original = try Data(contentsOf: paths.index)
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        await letTasksStart()
+        #expect(engine.state == .paused)
+        #expect(clock.alarms.isEmpty)
+        #expect(engine.timer == nil)
+        #expect(restarter.count == 0)
+        #expect(try Data(contentsOf: paths.index) == original)
+    }
+
+    @Test func pausingCancelsTheTimer() async {
+        let engine = await started(FakeRestarter())
+        await letTasksStart()
+        #expect(clock.alarms.count == 1)
+        engine.isAutomatic = false
+        await engine.finish()
+        #expect(clock.alarms.isEmpty)
+        #expect(engine.state == .paused)
+    }
+
+    @Test func releasingTheEngineCancelsTheTimer() async {
+        var engine: SwitchEngine? = await started(FakeRestarter())
+        weak let released = engine
+        await letTasksStart()
+        #expect(clock.alarms.count == 1)
+        engine = nil
+        await letTasksStart()
+        #expect(released == nil)
+        #expect(clock.alarms.isEmpty)
+    }
+
+    @Test func wallpaperPickedByHandSurvivesUntilTheNextTransition() async throws {
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        engine.switchManually(to: .night)
+        await engine.finish()
+        #expect(engine.status.active == Phase.night.tahoe)
+        engine.signal("wake")
+        await advance(engine, to: Self.at("14:00"))
+        #expect(engine.status.active == Phase.night.tahoe)
+        await advance(engine, to: Self.at("17:01"))
+        #expect(engine.status.active == Phase.evening.tahoe)
+    }
+
+    // MARK: Bursts and races
+
+    @Test func burstOfEventsBecomesOneCheck() async throws {
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        #expect(restarter.count == 1)
+        // The Mac slept from midday until after midnight and moved time zone on the way.
+        clock.set(Self.at("16:59"))
+        for reason in ["wake", "screen wake", "midnight", "time zone", "clock"] { engine.signal(reason) }
+        await letTasksStart()
+        #expect(clock.alarms == [Self.at("16:59") + SwitchEngine.burstDelay], "one timer, however many events")
+        var kolkata = utc
+        kolkata.timeZone = TimeZone(identifier: "Asia/Kolkata")!
+        clock.set(kolkata)
+        await advance(engine, to: Self.at("17:00", day: 23))
+        #expect(restarter.count == 2)
+        // 17:00 UTC is 22:30 in India.
+        #expect(engine.status.active == Phase.night.tahoe)
+        await letTasksStart()
+        #expect(clock.alarms.count == 1)
+    }
+
+    @Test func eventsDuringASwitchAreNotLost() async throws {
+        let clock = clock
+        let restarter = FakeRestarter { if clock.now < Self.at("17:00") { clock.set(Self.at("17:00") + 1) } }
+        // The Evening transition passes while Day is still being applied.
+        let engine = await started(restarter)
+        #expect(restarter.count == 2)
+        #expect(restarter.mostAtOnce == 1)
+        #expect(engine.status.active == Phase.evening.tahoe)
+    }
+
+    @Test func rapidClicksRunInOrderAndTheLastOneWins() async {
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        for phase in [Phase.morning, .night, .day, .morning] { engine.switchManually(to: phase) }
+        engine.signal("wake")
+        await engine.finish()
+        #expect(restarter.mostAtOnce == 1)
+        #expect(engine.status.active == Phase.morning.tahoe)
+        #expect(!engine.state.isActive)
+    }
+
+    @Test func settingsChangedDuringASwitchAreApplied() async {
+        let restarter = FakeRestarter()
+        let engine = makeEngine(restarter)
+        engine.start()
+        await letTasksStart()
+        engine.selection[.day] = Phase.night.tahoe.id
+        await engine.finish()
+        await letTasksStart()
+        #expect(clock.alarms == [Self.at("12:00") + SwitchEngine.settingsDelay])
+        await advance(engine, to: Self.at("12:01"))
+        #expect(engine.status.active == Phase.night.tahoe)
+    }
+
+    // MARK: Failures
+
+    @Test func repeatedFailuresBackOffThenStop() async throws {
+        let original = try Data(contentsOf: paths.index)
+        // Every switch fails and every rollback works.
+        let restarter = FakeRestarter(results: Array(repeating: [false, true], count: 20).flatMap(\.self))
+        let engine = makeEngine(restarter)
+        var alerts: [WallpaperError] = []
+        engine.onFailure = { alerts.append($0) }
+        engine.start()
+        await engine.finish()
+        #expect(engine.state == .degraded(.rolledBack, retry: Self.at("12:15")))
+        #expect(engine.isAutomatic)
+
+        // Events and early checks can't cut the wait short.
+        engine.signal("wake")
+        await advance(engine, to: Self.at("12:05"))
+        #expect(restarter.count == 2)
+
+        await advance(engine, to: Self.at("12:16"))
+        #expect(restarter.count == 4)
+        #expect(engine.state == .degraded(.rolledBack, retry: Self.at("13:16")))
+        await advance(engine, to: Self.at("13:17"))
+        #expect(restarter.count == 6)
+        #expect(engine.state == .degraded(.rolledBack, retry: nil))
+        #expect(engine.timer == nil)
+
+        for hour in 14..<24 {
+            engine.signal("wake")
+            await advance(engine, to: Self.at("\(hour):00"))
+        }
+        #expect(restarter.count == 6, "three attempts, then nothing until the person steps in")
+        #expect(alerts == [.rolledBack])
+        #expect(try Data(contentsOf: paths.index) == original)
+    }
+
+    @Test func relaunchingDoesNotResetTheRetryLimit() async throws {
+        let restarter = FakeRestarter(results: Array(repeating: [false, true], count: 20).flatMap(\.self))
+        _ = await started(restarter)
+        for _ in 0..<5 {
+            let engine = await started(restarter)
+            #expect(engine.state == .degraded(.rolledBack, retry: Self.at("12:15")))
+        }
+        #expect(restarter.count == 2)
+    }
+
+    @Test func failedRollbackStopsAtOnceAndTryAgainRecovers() async throws {
+        let restarter = FakeRestarter(results: [false, false])
+        let engine = await started(restarter)
+        #expect(engine.state == .degraded(.rollbackFailed, retry: nil))
+        engine.signal("wake")
+        await advance(engine, to: Self.at("18:00"))
+        #expect(restarter.count == 2)
+        engine.tryAgain()
+        await engine.finish()
+        #expect(engine.state == .scheduled(Self.at("20:00")))
+        #expect(engine.status.active == Phase.evening.tahoe)
+        #expect(engine.breaker == CircuitBreaker())
+    }
+
+    @Test func clockSetBackCannotStretchTheWait() {
+        var breaker = CircuitBreaker()
+        breaker.recordFailure(at: Self.at("12:00"), stops: false)
+        #expect(breaker.nextAttempt(after: Self.at("12:01")) == Self.at("12:15"))
+        #expect(breaker.nextAttempt(after: Self.at("06:00")) == Self.at("06:15"))
+        #expect(breaker.nextAttempt(after: Self.at("13:00")) == Self.at("13:00"))
+    }
+
+    @Test func unfamiliarSettingsAreReadOnlyUntilTheyMakeSense() async throws {
+        let strange = Data("a new format".utf8)
+        try strange.write(to: paths.index)
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        #expect(engine.state == .degraded(.unsupportedLayout, retry: Self.at("13:00")))
+        await advance(engine, to: Self.at("13:01"))
+        #expect(restarter.count == 0)
+        #expect(try Data(contentsOf: paths.index) == strange)
+
+        try index(.evening).write(to: paths.index)
+        await engine.refresh()
+        await engine.finish()
+        #expect(engine.status.active == Phase.day.tahoe)
+        #expect(engine.state == .scheduled(Self.at("17:00")))
+    }
+
+    @Test func missingDownloadIsAppliedOnceItArrives() async throws {
+        try FileManager.default.removeItem(at: video(.day))
+        let restarter = FakeRestarter()
+        let engine = makeEngine(restarter)
+        var alerts = 0
+        engine.onFailure = { _ in alerts += 1 }
+        engine.start()
+        await engine.finish()
+        #expect(engine.state == .degraded(.notDownloaded("Tahoe Day"), retry: Self.at("12:10")))
+        await advance(engine, to: Self.at("12:11"))
+        #expect(alerts == 1, "one message, not one every ten minutes")
+
+        try movie.write(to: video(.day))
+        await engine.refresh()
+        await engine.finish()
+        #expect(engine.status.active == Phase.day.tahoe)
+        #expect(engine.state == .scheduled(Self.at("17:00")))
+        #expect(restarter.count == 1)
+    }
+
+    @Test func problemsShowWhilePausedToo() async throws {
+        let engine = await started(FakeRestarter())
+        engine.isAutomatic = false
+        await engine.finish()
+        try Data("bad".utf8).write(to: paths.backup)
+        await engine.refresh()
+        await engine.finish()
+        #expect(engine.state == .degraded(.invalidBackup, retry: nil))
+        engine.replaceBackup()
+        await engine.finish()
+        #expect(engine.state == .paused)
+    }
+
+    @Test func restoringPausesAndPutsTheOriginalBack() async throws {
+        let original = try Data(contentsOf: paths.index)
+        let engine = await started(FakeRestarter())
+        #expect(engine.status.active == Phase.day.tahoe)
+        engine.restoreBackup()
+        await engine.finish()
+        #expect(try Data(contentsOf: paths.index) == original)
+        #expect(!engine.isAutomatic)
+        #expect(engine.state == .paused)
+    }
+
+    // MARK: States
+
+    @Test func onlySensibleStateChangesAreAllowed() {
+        let resting: [SwitchState] = [.idle, .paused, .scheduled(Self.at("12:00")), .degraded(.rolledBack, retry: nil)]
+        let active: [SwitchState] = [.switching, .verifying, .rollingBack]
+        for state in resting {
+            #expect(state.canMove(to: .switching))
+            #expect(!state.canMove(to: .verifying) && !state.canMove(to: .rollingBack))
+        }
+        for state in active {
+            #expect(!state.canMove(to: .switching), "switches never overlap")
+            #expect(resting.allSatisfy(state.canMove))
+        }
+        #expect(SwitchState.switching.canMove(to: .verifying))
+        #expect(SwitchState.verifying.canMove(to: .rollingBack))
+        #expect(!SwitchState.rollingBack.canMove(to: .verifying))
+    }
+
+    @Test func diagnosticsLeaveOutTheLocation() async {
+        let engine = await started(FakeRestarter())
+        engine.schedule.mode = .solar
+        engine.schedule.place = Place(name: "Dehradun", coordinate: Coordinate(latitude: 30.32, longitude: 78.03), isCurrentLocation: true)
+        await engine.refresh()
+        await engine.finish()
+        let report = Diagnostics(appVersion: "1.1 (4)", systemVersion: "macOS 27").report(for: engine)
+        #expect(report.contains("Tahoe Day") && report.contains("Backup: intact"))
+        for secret in ["Dehradun", "30.3", "78.0", NSHomeDirectory()] { #expect(!report.contains(secret)) }
+        #expect(Diagnostics.redact("/Users/someone/Library", home: "/Users/someone") == "~/Library")
+    }
+}

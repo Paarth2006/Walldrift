@@ -52,7 +52,7 @@ public struct Schedule: Sendable {
     }
 
     public func solarDay(for date: Date) -> SolarDay? {
-        guard let place = settings.place,
+        guard let place = settings.place, place.coordinate.isValid,
               let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)
         else { return nil }
         return SolarCalculator.solarDay(near: noon, at: place.coordinate)
