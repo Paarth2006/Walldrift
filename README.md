@@ -148,7 +148,7 @@ cd Walldrift/WalldriftCore && swift test
 
 ## ✅ Tested
 
-- **Unit tests:** 83 tests cover sun times, daylight saving, polar seasons, schedules, retries, bursts of wake events, interrupted switches, backups, damaged files and rollback. They use temporary folders, a fake wallpaper process and a fake clock.
+- **Unit tests:** 85 tests cover sun times, daylight saving, polar seasons, schedules, retries, bursts of wake events, interrupted switches, backups, damaged files and rollback. They use temporary folders, a fake wallpaper process and a fake clock.
 - **Real switching:** an earlier version was tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
 - **The app itself:** in the same virtual machine, the menu, city search, notifications and Safe Test worked, and Evening became Night by itself at the scheduled time.
 - **Everyday use:** with version 1.0 on my own Mac, I checked several displays and Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real. The Sequoia set hasn't been tried yet.
@@ -159,7 +159,7 @@ What still needs checking by hand is listed in [Production readiness](docs/produ
 
 ## 🐞 Something wrong?
 
-Click **Copy Debug Info** in **Settings > General** and paste it into a [new issue](https://github.com/Paarth2006/Walldrift/issues). It leaves out your location and your name. For more detail, run:
+Click **Copy Debug Info** in **Settings > General** and paste it into a [new issue](https://github.com/Paarth2006/Walldrift/issues). It leaves out your location and your name. For more detail, run the command below. Its log has the times of each switch, which hint at where you live, so check it before sharing:
 
 ```bash
 log show --last 1d --info --predicate 'subsystem == "com.Paarth.Walldrift"'

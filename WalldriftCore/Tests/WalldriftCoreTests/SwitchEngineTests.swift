@@ -179,6 +179,37 @@ import Testing
         #expect(engine.status.active == Phase.night.tahoe)
     }
 
+    @Test func nothingSwitchesBeforeStart() async throws {
+        let restarter = FakeRestarter()
+        let engine = makeEngine(restarter)
+        await engine.refresh()
+        engine.selection[.day] = Phase.night.tahoe.id
+        await engine.finish()
+        await letTasksStart()
+        await advance(engine, to: Self.at("18:00"))
+        #expect(restarter.count == 0)
+        #expect(engine.status.active == Phase.evening.tahoe, "but it still shows what's there")
+        #expect(clock.alarms.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func pickMadeDuringASwitchStaysUntilTheNextTransition(isAnotherWallpaper: Bool) async throws {
+        // Either a real pick, or macOS rewriting the same wallpaper in another file format.
+        let theirs = isAnotherWallpaper ? try index(.night) : try PropertyListSerialization.data(
+            fromPropertyList: PropertyListSerialization.propertyList(from: index(.evening), format: nil), format: .xml, options: 0)
+        let index = paths.index
+        let files = FaultyFiles { if $0.lastPathComponent == "Index.backup.sha256" { try? theirs.write(to: index) } }
+        let store = WallpaperStore(paths: paths, restarter: FakeRestarter(), files: files, clock: InstantClock())
+        let engine = SwitchEngine(store: store, memory: memory, clock: clock)
+        engine.start()
+        await engine.finish()
+        #expect(try Data(contentsOf: index) == theirs)
+        await advance(engine, to: Self.at("12:02"))
+        #expect(engine.status.active == (isAnotherWallpaper ? Phase.night : .day).tahoe)
+        await advance(engine, to: Self.at("17:01"))
+        #expect(engine.status.active == Phase.evening.tahoe)
+    }
+
     // MARK: Failures
 
     @Test func repeatedFailuresBackOffThenStop() async throws {
@@ -335,6 +366,9 @@ import Testing
         let report = Diagnostics(appVersion: "1.1 (4)", systemVersion: "macOS 27").report(for: engine)
         #expect(report.contains("Tahoe Day") && report.contains("Backup: intact"))
         for secret in ["Dehradun", "30.3", "78.0", NSHomeDirectory()] { #expect(!report.contains(secret)) }
+        // Switch times follow the sun, so no clock time may appear at all.
+        #expect(report.contains("Switched to Tahoe Day"))
+        #expect(!report.contains(/\d\d?:\d\d/))
         #expect(Diagnostics.redact("/Users/someone/Library", home: "/Users/someone") == "~/Library")
     }
 }

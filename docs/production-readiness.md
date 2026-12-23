@@ -22,6 +22,14 @@ An audit of version 1.0 (`97d1472`) and what version 1.1 does about it. Line num
 | P3 | `MenuView.swift:86` | Polar night asked for a location | Explains fixed times |
 | P3 | `WallpaperAgentRestarter.swift:30` | Ran `pgrep` four times a second and matched by name | Asks the system directly and matches Apple's full path |
 
+## Known gaps
+
+Found by attacking 1.1 with hostile tests. None damages a healthy settings file.
+
+- **P2** `WallpaperStore.swift`, `commit`: a wallpaper picked during the two seconds of a failing switch is overwritten by the rollback.
+- **P2** `IndexEditor.swift`, `visit`: if macOS renames "Linked" or "Desktop" in only some places, those places are skipped instead of the whole file being refused.
+- **P2** `BackupVault.swift`, `health`: deleting both the backup and its checksum looks like a first launch, so the next switch saves the current settings as the original.
+
 ## Limits
 
 - Walldrift can confirm that macOS kept the setting and that the wallpaper process is running. It can't see what is drawn on the desktop.

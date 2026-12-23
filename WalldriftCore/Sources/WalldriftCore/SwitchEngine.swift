@@ -12,11 +12,6 @@ public final class SwitchEngine {
         case recover, evaluate, switchTo(Phase), restore, replaceBackup
     }
 
-    public struct Event: Equatable, Sendable {
-        public let date: Date
-        public let text: String
-    }
-
     static let burstDelay: TimeInterval = 1
     static let settingsDelay: TimeInterval = 1.5
     static let fileRetry: TimeInterval = 3600
@@ -62,7 +57,7 @@ public final class SwitchEngine {
     public private(set) var status = StoreStatus()
     public private(set) var now: Date
     /// Recent events for diagnostics. Holds no locations or paths.
-    @ObservationIgnored public private(set) var history: [Event] = []
+    @ObservationIgnored public private(set) var history: [String] = []
     @ObservationIgnored public private(set) var breaker: CircuitBreaker { didSet { save(breaker, "breaker") } }
 
     /// Called after an automatic switch, and after one fails.
@@ -79,6 +74,8 @@ public final class SwitchEngine {
     @ObservationIgnored private(set) var timer: Task<Void, Never>?
     /// True while the timer is waiting for a burst to settle rather than for the next switch.
     @ObservationIgnored private var isSettling = false
+    /// Nothing switches by itself before `start()`. Xcode previews never call it.
+    @ObservationIgnored private var isStarted = false
 
     public init(store: WallpaperStore, memory: any KeyValueStoring, clock: any WallClock = SystemClock()) {
         func load<T: Decodable>(_ key: String) -> T? {
@@ -104,6 +101,7 @@ public final class SwitchEngine {
     // MARK: Requests
 
     public func start() {
+        isStarted = true
         enqueue(.recover)
         enqueue(.evaluate)
     }
@@ -229,7 +227,7 @@ public final class SwitchEngine {
         // Twice, in case another transition passes during the first switch.
         for _ in 0..<2 {
             now = clock.now
-            guard let due = plan.decision(at: now, last: record, isAutomatic: isAutomatic).due,
+            guard isStarted, let due = plan.decision(at: now, last: record, isAutomatic: isAutomatic).due,
                   let allowed = breaker.nextAttempt(after: now), allowed <= now,
                   await switchTo(due.phase, isScheduled: true) else { break }
         }
@@ -244,9 +242,18 @@ public final class SwitchEngine {
         let started = clock.now
         move(to: .switching)
         return await attempt(isScheduled: isScheduled) {
-            let outcome = try await self.store.apply(wallpaper) { [weak self] in await self?.report($0) }
+            let record = SwitchRecord(phase: self.plan.current(at: started)?.phase ?? phase, date: started)
+            let outcome: SwitchOutcome
+            do {
+                outcome = try await self.store.apply(wallpaper) { [weak self] in await self?.report($0) }
+            } catch WallpaperError.changedElsewhere where isScheduled {
+                // A wallpaper picked by hand stays until the next transition, like any other.
+                self.record = record
+                self.log("Kept a wallpaper picked elsewhere")
+                return
+            }
             self.forgetFailures()
-            self.record = SwitchRecord(phase: self.plan.current(at: started)?.phase ?? phase, date: started)
+            self.record = record
             self.log("\(outcome == .switched ? "Switched to" : "Already showing") \(wallpaper.name)")
             if outcome == .switched, isScheduled { self.onSwitch?(wallpaper) }
         }
@@ -312,11 +319,12 @@ public final class SwitchEngine {
     }
 
     private func nextCheck() -> Date? {
+        guard isStarted else { return nil }
         let decision = plan.decision(at: now, last: record, isAutomatic: isAutomatic)
         guard let check = decision.nextCheck, decision.due != nil else { return decision.nextCheck }
         if breaker.failures > 0 { return breaker.nextAttempt(after: now) }
         switch problem {
-        case .changedElsewhere: return min(check, now.addingTimeInterval(Self.conflictRetry))
+        case .settingsBusy: return min(check, now.addingTimeInterval(Self.conflictRetry))
         case let problem? where problem.isAboutFiles: return plan.next(after: now).map { min($0.date, now.addingTimeInterval(Self.fileRetry)) }
         default: return check
         }
@@ -343,7 +351,7 @@ public final class SwitchEngine {
     }
 
     private func log(_ text: String) {
-        history.append(Event(date: clock.now, text: text))
+        history.append(text)
         if history.count > 40 { history.removeFirst() }
         Log.engine.notice("\(text, privacy: .public)")
     }

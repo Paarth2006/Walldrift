@@ -10,7 +10,10 @@ public enum WallpaperError: LocalizedError, Equatable, Sendable {
     case invalidBackup
     case missingBackup
     case writeFailed
+    /// Someone picked another wallpaper while a switch was being prepared.
     case changedElsewhere
+    /// macOS was writing the file, but the wallpapers are the same. Worth another try soon.
+    case settingsBusy
     case rolledBack
     case rollbackFailed
 
@@ -26,6 +29,7 @@ public enum WallpaperError: LocalizedError, Equatable, Sendable {
         case .missingBackup: "The backup is missing, so nothing was changed. Use Replace Backup in Settings to save a new one."
         case .writeFailed: "The change couldn’t be saved. Nothing was changed. Check that your Mac has free space."
         case .changedElsewhere: "The wallpaper settings changed at the same moment, so Walldrift left them alone."
+        case .settingsBusy: "macOS was updating the wallpaper settings, so nothing was changed."
         case .rolledBack: "macOS didn’t accept the change, so your previous wallpaper settings were put back."
         case .rollbackFailed: "The change failed and couldn’t be undone automatically. Choose a wallpaper in System Settings."
         }

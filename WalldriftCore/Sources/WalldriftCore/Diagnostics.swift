@@ -1,7 +1,7 @@
 import Foundation
 
-/// Plain text to paste into a bug report. Leaves out coordinates, the city, sunrise times
-/// (which would reveal it) and the home folder's name.
+/// Plain text to paste into a bug report. Leaves out coordinates, the city and the home folder's
+/// name. Events have no times, because a switch at sunset gives away roughly where the Mac is.
 public struct Diagnostics: Sendable {
     public var appVersion: String
     public var systemVersion: String
@@ -41,8 +41,8 @@ public struct Diagnostics: Sendable {
             lines.append("\(phase.name): \(wallpaper.name), \(status.downloaded.contains(wallpaper) ? "downloaded" : "not downloaded")")
         }
         lines += facts.map { "\($0.name): \($0.value)" }
-        lines += ["", "Recent events:"]
-        lines += engine.history.map { "\($0.date.formatted(.iso8601)) \($0.text)" }
+        lines += ["", "Recent events, oldest first:"]
+        lines += engine.history.map { "- \($0)" }
         return Self.redact(lines.joined(separator: "\n"))
     }
 

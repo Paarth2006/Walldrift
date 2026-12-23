@@ -162,7 +162,12 @@ public actor WallpaperStore {
     private func commit(_ data: Data, replacing original: Data?, progress: Progress) async throws {
         if let original {
             // Someone may have picked a wallpaper in System Settings since the file was read.
-            guard (try? files.read(paths.index)) == original else { throw WallpaperError.changedElsewhere }
+            let current = try? files.read(paths.index)
+            if current != original {
+                let picked = current.flatMap { try? IndexEditor(data: $0).activeAssetIDs }
+                let isSame = picked == nil || picked == (try? IndexEditor(data: original).activeAssetIDs)
+                throw isSame ? WallpaperError.settingsBusy : .changedElsewhere
+            }
             do { try files.replace(paths.journal, with: original) } catch { throw WallpaperError.writeFailed }
         }
         defer { try? files.remove(paths.journal) }
