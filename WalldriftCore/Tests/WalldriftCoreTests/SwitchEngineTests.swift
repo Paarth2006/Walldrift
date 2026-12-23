@@ -45,16 +45,45 @@ import Testing
     private func started(_ restarter: FakeRestarter) async -> SwitchEngine {
         let engine = makeEngine(restarter)
         engine.start()
-        await engine.finish()
+        await finish(engine)
         return engine
     }
 
     /// Moves the clock and waits for whatever the timer sets off.
     private func advance(_ engine: SwitchEngine, to date: Date) async {
+        await waitForTimer(engine)
         let timer = engine.timer
+        let isDue = clock.alarms.contains { $0 <= date }
         clock.set(date)
-        if let timer, clock.alarms.isEmpty { await timer.value }
-        await engine.finish()
+        // Firing replaces or clears the timer. One that isn't due yet must not be waited for.
+        if isDue { await wait(for: "the timer to fire") { engine.timer != timer } }
+        await finish(engine)
+    }
+
+    /// A new timer is a task, and on a busy Mac it can take a while to reach the clock.
+    private func waitForTimer(_ engine: SwitchEngine) async {
+        await wait(for: "the timer to start") { engine.timer == nil || !clock.alarms.isEmpty }
+    }
+
+    private func finish(_ engine: SwitchEngine) async {
+        let isDone = Mutex(false)
+        Task {
+            await engine.finish()
+            isDone.withLock { $0 = true }
+        }
+        await wait(for: "the engine to finish") { isDone.withLock { $0 } }
+    }
+
+    /// Fails the test after 30 seconds instead of hanging. Passing tests never get close to it.
+    private func wait(for event: String, sourceLocation: SourceLocation = #_sourceLocation, until isDone: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !isDone() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("Timed out waiting for \(event)", sourceLocation: sourceLocation)
+                return
+            }
+            await Task.yield()
+        }
     }
 
     /// Lets newly created tasks reach their first suspension.
@@ -69,7 +98,7 @@ import Testing
         #expect(engine.state == .scheduled(Self.at("17:00")))
         for (time, day, phase, next) in [("17:00", 22, Phase.evening, Self.at("20:00")), ("20:00", 22, .night, Self.at("06:00", day: 23)),
                                          ("06:00", 23, .morning, Self.at("10:00", day: 23))] {
-            await letTasksStart()
+            await waitForTimer(engine)
             #expect(clock.alarms.count == 1)
             await advance(engine, to: Self.at(time, day: day) + 0.5)
             #expect(engine.status.active == phase.tahoe)
@@ -93,7 +122,7 @@ import Testing
 
     @Test func pausingCancelsTheTimer() async {
         let engine = await started(FakeRestarter())
-        await letTasksStart()
+        await waitForTimer(engine)
         #expect(clock.alarms.count == 1)
         engine.isAutomatic = false
         await engine.finish()
@@ -104,10 +133,10 @@ import Testing
     @Test func releasingTheEngineCancelsTheTimer() async {
         var engine: SwitchEngine? = await started(FakeRestarter())
         weak let released = engine
-        await letTasksStart()
+        await wait(for: "the timer to start") { !clock.alarms.isEmpty }
         #expect(clock.alarms.count == 1)
         engine = nil
-        await letTasksStart()
+        await wait(for: "the engine to go away") { released == nil && clock.alarms.isEmpty }
         #expect(released == nil)
         #expect(clock.alarms.isEmpty)
     }
@@ -134,7 +163,7 @@ import Testing
         // The Mac slept from midday until after midnight and moved time zone on the way.
         clock.set(Self.at("16:59"))
         for reason in ["wake", "screen wake", "midnight", "time zone", "clock"] { engine.signal(reason) }
-        await letTasksStart()
+        await waitForTimer(engine)
         #expect(clock.alarms == [Self.at("16:59") + SwitchEngine.burstDelay], "one timer, however many events")
         var kolkata = utc
         kolkata.timeZone = TimeZone(identifier: "Asia/Kolkata")!
@@ -143,7 +172,7 @@ import Testing
         #expect(restarter.count == 2)
         // 17:00 UTC is 22:30 in India.
         #expect(engine.status.active == Phase.night.tahoe)
-        await letTasksStart()
+        await waitForTimer(engine)
         #expect(clock.alarms.count == 1)
     }
 
@@ -175,7 +204,7 @@ import Testing
         await letTasksStart()
         engine.selection[.day] = Phase.night.tahoe.id
         await engine.finish()
-        await letTasksStart()
+        await waitForTimer(engine)
         #expect(clock.alarms == [Self.at("12:00") + SwitchEngine.settingsDelay])
         await advance(engine, to: Self.at("12:01"))
         #expect(engine.status.active == Phase.night.tahoe)
