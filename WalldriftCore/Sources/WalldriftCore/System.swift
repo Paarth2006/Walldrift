@@ -36,6 +36,22 @@ public protocol KeyValueStoring: AnyObject {
 
 extension UserDefaults: KeyValueStoring {}
 
+/// Remembers, away from the backup itself, that a backup was made. Without it, deleting the backup
+/// and its checksum together would look like a first launch.
+public protocol BackupSentinel: Sendable {
+    var backupEverCreated: Bool { get }
+    func rememberBackup()
+}
+
+/// Kept in the app's own settings.
+public struct DefaultsBackupSentinel: BackupSentinel {
+    private static let key = "backupEverCreated"
+
+    public init() {}
+    public var backupEverCreated: Bool { UserDefaults.standard.bool(forKey: Self.key) }
+    public func rememberBackup() { UserDefaults.standard.set(true, forKey: Self.key) }
+}
+
 public struct FileInfo: Equatable, Sendable {
     public let size: Int
     public let modified: Date

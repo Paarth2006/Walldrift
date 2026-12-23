@@ -339,15 +339,17 @@ public final class SwitchEngine {
         }
     }
 
-    private func move(to next: SwitchState) {
-        guard next != state else { return }
+    /// The only way the state changes. A forbidden change is refused and logged.
+    @discardableResult
+    func move(to next: SwitchState) -> Bool {
+        guard next != state || next.isActive else { return true }
         guard state.canMove(to: next) else {
-            assertionFailure("\(state.name) can’t become \(next.name)")
             Log.engine.fault("Impossible state change: \(self.state.name, privacy: .public) to \(next.name, privacy: .public)")
-            return
+            return false
         }
         Log.engine.info("\(self.state.name, privacy: .public) to \(next.name, privacy: .public)")
         state = next
+        return true
     }
 
     private func log(_ text: String) {

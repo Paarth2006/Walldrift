@@ -57,13 +57,13 @@ public actor WallpaperStore {
     private var isBusy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    public init(paths: WallpaperPaths, restarter: any WallpaperRestarting,
+    public init(paths: WallpaperPaths, restarter: any WallpaperRestarting, sentinel: any BackupSentinel,
                 files: any FileAccess = DiskFiles(), clock: any WallClock = SystemClock()) {
         self.paths = paths
         self.restarter = restarter
         self.files = files
         self.clock = clock
-        vault = BackupVault(backup: paths.backup, checksum: paths.backupChecksum, files: files)
+        vault = BackupVault(backup: paths.backup, checksum: paths.backupChecksum, files: files, sentinel: sentinel)
         library = AssetLibrary(paths: paths, files: files)
     }
 
@@ -127,6 +127,7 @@ public actor WallpaperStore {
         await acquire()
         defer { release() }
         files.removeLeftovers(of: paths.index)
+        vault.rememberExistingBackup()
         guard let previous = try? files.read(paths.journal) else { return }
         // Removed first, so a crash here can't turn into a restart at every launch.
         try? files.remove(paths.journal)
@@ -178,6 +179,8 @@ public actor WallpaperStore {
             Log.store.error("Couldn’t write the wallpaper settings: \(error.localizedDescription, privacy: .private)")
             throw WallpaperError.writeFailed
         }
+        // A third wallpaper means someone picked it during the switch. Undoing that would undo their choice.
+        if wasPickedElsewhere(notIn: [data, original]) { throw WallpaperError.changedElsewhere }
         Log.store.error("Switch failed verification, rolling back")
         await progress(.rollingBack)
         guard let original, (try? await writeAndConfirm(original)) == true else {
@@ -197,6 +200,12 @@ public actor WallpaperStore {
             if holds(data) { return true }
         }
         return false
+    }
+
+    /// True when the file is readable and shows wallpapers that none of `versions` has.
+    private func wasPickedElsewhere(notIn versions: [Data?]) -> Bool {
+        guard let current = try? readIndex().editor.activeAssetIDs else { return false }
+        return !versions.contains { $0.flatMap { try? IndexEditor(data: $0).activeAssetIDs } == current }
     }
 
     /// macOS may rewrite the file, so this compares the wallpapers rather than the bytes.

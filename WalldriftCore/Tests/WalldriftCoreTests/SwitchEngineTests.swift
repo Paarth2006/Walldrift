@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import WalldriftCore
 
@@ -8,6 +9,7 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appending(path: "WalldriftEngine-\(UUID().uuidString)")
     let paths: WallpaperPaths
     let memory = MemoryDefaults()
+    let sentinel = FakeSentinel()
     let clock = ManualClock(at("12:00"))
 
     /// Fixed times: Morning 6:00, Day 10:00, Evening 17:00, Night 20:00.
@@ -37,7 +39,7 @@ import Testing
     }
 
     private func makeEngine(_ restarter: FakeRestarter) -> SwitchEngine {
-        SwitchEngine(store: WallpaperStore(paths: paths, restarter: restarter, clock: InstantClock()), memory: memory, clock: clock)
+        SwitchEngine(store: WallpaperStore(paths: paths, restarter: restarter, sentinel: sentinel, clock: InstantClock()), memory: memory, clock: clock)
     }
 
     private func started(_ restarter: FakeRestarter) async -> SwitchEngine {
@@ -199,7 +201,7 @@ import Testing
             fromPropertyList: PropertyListSerialization.propertyList(from: index(.evening), format: nil), format: .xml, options: 0)
         let index = paths.index
         let files = FaultyFiles { if $0.lastPathComponent == "Index.backup.sha256" { try? theirs.write(to: index) } }
-        let store = WallpaperStore(paths: paths, restarter: FakeRestarter(), files: files, clock: InstantClock())
+        let store = WallpaperStore(paths: paths, restarter: FakeRestarter(), sentinel: sentinel, files: files, clock: InstantClock())
         let engine = SwitchEngine(store: store, memory: memory, clock: clock)
         engine.start()
         await engine.finish()
@@ -208,6 +210,43 @@ import Testing
         #expect(engine.status.active == (isAnotherWallpaper ? Phase.night : .day).tahoe)
         await advance(engine, to: Self.at("17:01"))
         #expect(engine.status.active == Phase.evening.tahoe)
+    }
+
+    /// The restart fails, or macOS keeps another wallpaper, while the person picks Night.
+    @Test(arguments: [false, true])
+    func pickMadeDuringAFailingSwitchIsNotRolledBack(restartWorks: Bool) async throws {
+        let theirs = try index(.night), index = paths.index
+        let restarter = FakeRestarter(results: [restartWorks]) { try? theirs.write(to: index) }
+        let engine = await started(restarter)
+        #expect(try Data(contentsOf: index) == theirs)
+        #expect(restarter.count == 1, "a rollback would restart again")
+        #expect(engine.breaker == CircuitBreaker())
+        #expect(engine.state == .scheduled(Self.at("17:00")))
+        #expect(!FileManager.default.fileExists(atPath: paths.journal.path))
+    }
+
+    @Test func deletedBackupAndChecksumAskForReplaceBackup() async throws {
+        let restarter = FakeRestarter()
+        let engine = await started(restarter)
+        #expect(sentinel.backupEverCreated)
+        for file in [paths.backup, paths.backupChecksum] { try FileManager.default.removeItem(at: file) }
+        let current = try Data(contentsOf: paths.index)
+
+        // A new launch, so nothing is remembered except the flag.
+        let relaunched = await started(restarter)
+        relaunched.switchManually(to: .night)
+        await relaunched.finish()
+        #expect(relaunched.state == .degraded(.missingBackup, retry: Self.at("17:00")))
+        #expect(WallpaperError.missingBackup.localizedDescription.contains("Replace Backup"))
+        #expect(try Data(contentsOf: paths.index) == current)
+        #expect(restarter.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: paths.backup.path))
+
+        relaunched.replaceBackup()
+        relaunched.switchManually(to: .night)
+        await relaunched.finish()
+        #expect(relaunched.status.active == Phase.night.tahoe)
+        _ = engine
     }
 
     // MARK: Failures
@@ -341,20 +380,40 @@ import Testing
 
     // MARK: States
 
-    @Test func onlySensibleStateChangesAreAllowed() {
-        let resting: [SwitchState] = [.idle, .paused, .scheduled(Self.at("12:00")), .degraded(.rolledBack, retry: nil)]
-        let active: [SwitchState] = [.switching, .verifying, .rollingBack]
-        for state in resting {
-            #expect(state.canMove(to: .switching))
-            #expect(!state.canMove(to: .verifying) && !state.canMove(to: .rollingBack))
+    /// Walks a real engine into each state, then asks it for changes that must never happen.
+    @Test(arguments: [
+        ([], [.verifying, .rollingBack]),
+        ([.paused], [.verifying, .rollingBack]),
+        ([.degraded(.rolledBack, retry: nil)], [.verifying, .rollingBack]),
+        ([.switching], [.switching]),
+        ([.switching, .verifying], [.switching, .verifying]),
+        ([.switching, .rollingBack], [.switching, .verifying, .rollingBack]),
+        ([.switching, .verifying, .rollingBack], [.switching, .verifying, .rollingBack]),
+    ] as [([SwitchState], [SwitchState])])
+    func forbiddenStateChangesAreRefused(path: [SwitchState], forbidden: [SwitchState]) {
+        let engine = makeEngine(FakeRestarter())
+        for step in path { #expect(engine.move(to: step)) }
+        let before = engine.state
+        for next in forbidden {
+            #expect(!engine.move(to: next), "\(before.name) to \(next.name)")
+            #expect(engine.state == before)
         }
-        for state in active {
-            #expect(!state.canMove(to: .switching), "switches never overlap")
-            #expect(resting.allSatisfy(state.canMove))
-        }
-        #expect(SwitchState.switching.canMove(to: .verifying))
-        #expect(SwitchState.verifying.canMove(to: .rollingBack))
-        #expect(!SwitchState.rollingBack.canMove(to: .verifying))
+    }
+
+    @Test func aSecondSwitchIsRefusedWhileOneIsRunning() async {
+        let refused = Mutex<Bool?>(nil)
+        let box = Mutex<SwitchEngine?>(nil)
+        let engine = makeEngine(FakeRestarter {
+            let engine = box.withLock { $0 }
+            let result = await engine?.move(to: .switching)
+            refused.withLock { $0 = result == false }
+        })
+        box.withLock { $0 = engine }
+        engine.start()
+        await engine.finish()
+        #expect(refused.withLock { $0 } == true)
+        #expect(engine.status.active == Phase.day.tahoe)
+        box.withLock { $0 = nil }
     }
 
     @Test func diagnosticsLeaveOutTheLocation() async {

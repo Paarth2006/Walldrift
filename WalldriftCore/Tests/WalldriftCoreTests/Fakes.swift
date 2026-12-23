@@ -143,6 +143,13 @@ final class MemoryDefaults: KeyValueStoring {
     func set(_ value: Any?, forKey key: String) { values[key] = value }
 }
 
+final class FakeSentinel: BackupSentinel {
+    private let flag: Mutex<Bool>
+    init(_ isSet: Bool = false) { flag = Mutex(isSet) }
+    var backupEverCreated: Bool { flag.withLock { $0 } }
+    func rememberBackup() { flag.withLock { $0 = true } }
+}
+
 /// The smallest complete QuickTime file: a type box and an empty index.
 let movie = Data([0, 0, 0, 8] + Array("ftyp".utf8) + [0, 0, 0, 8] + Array("moov".utf8))
 

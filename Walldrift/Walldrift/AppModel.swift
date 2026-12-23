@@ -49,7 +49,8 @@ final class AppModel {
         let paths = WallpaperPaths(
             wallpaperRoot: .applicationSupportDirectory.appending(path: "com.apple.wallpaper"),
             backupFolder: .applicationSupportDirectory.appending(path: "Walldrift"))
-        return AppModel(store: WallpaperStore(paths: paths, restarter: WallpaperAgentRestarter()), defaults: .standard)
+        return AppModel(store: WallpaperStore(paths: paths, restarter: WallpaperAgentRestarter(), sentinel: DefaultsBackupSentinel()),
+                        defaults: .standard)
     }
 
     // MARK: From the engine

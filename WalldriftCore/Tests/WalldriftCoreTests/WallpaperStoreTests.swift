@@ -35,8 +35,9 @@ import Testing
          "LastSet": Date(timeIntervalSince1970: 0), "LastUse": Date(timeIntervalSince1970: 0)]
     }
 
-    private func makeStore(_ restarter: FakeRestarter = FakeRestarter(), files: any FileAccess = DiskFiles()) -> WallpaperStore {
-        WallpaperStore(paths: paths, restarter: restarter, files: files, clock: InstantClock())
+    private func makeStore(_ restarter: FakeRestarter = FakeRestarter(), files: any FileAccess = DiskFiles(),
+                           sentinel: FakeSentinel = FakeSentinel()) -> WallpaperStore {
+        WallpaperStore(paths: paths, restarter: restarter, sentinel: sentinel, files: files, clock: InstantClock())
     }
 
     /// Same shape as a real macOS 27.3.1 file.
@@ -102,23 +103,40 @@ import Testing
         #expect(restarter.count == 0)
     }
 
-    /// The real entries from macOS 27.3.1, for every set and a mix of all three.
-    @Test func everySetAndACustomMixResolve() async throws {
-        let entries = Catalog.all.map { #"{"id":"\#($0.knownAssetID)","shotID":"\#($0.id)"}"# }
-        try writeManifest(#"{"assets":[\#(entries.joined(separator: ","))]}"#)
-        for wallpaper in Catalog.all { try movie.write(to: paths.videos.appending(path: "\(wallpaper.knownAssetID).mov")) }
+    /// Every preset and a mix of all three, straight from the catalog the app ships. With Apple's list
+    /// present, IDs must come from it: these are made up, so the built-in ones can't pass by accident.
+    @Test(arguments: [true, false])
+    func everySetAndACustomMixResolve(hasManifest: Bool) async throws {
+        let ids = Dictionary(uniqueKeysWithValues: Catalog.all.map { ($0, hasManifest ? UUID().uuidString : $0.knownAssetID) })
+        if hasManifest {
+            let assets = ids.map { ["shotID": $0.key.id, "id": $0.value] }
+            try writeManifest(String(decoding: JSONSerialization.data(withJSONObject: ["assets": assets]), as: UTF8.self))
+        }
+        for id in ids.values { try movie.write(to: paths.videos.appending(path: "\(id).mov")) }
         let store = makeStore()
         #expect(await store.status().downloaded == Set(Catalog.all))
-        let mix: [Phase: String] = [.morning: "A007_C0001", .day: "GG_A_DAY", .evening: "TA_D_001", .night: "A018_C0002"]
-        for selection in WallpaperFamily.allCases.map(\.preset) + [mix] {
+
+        let families = WallpaperFamily.allCases
+        let mix = Dictionary(uniqueKeysWithValues: zip(Phase.allCases, families + [families[0]]).map { ($0, $1.preset[$0]!) })
+        for selection in families.map(\.preset) + [mix] {
             for phase in Phase.allCases {
                 let wallpaper = Catalog.wallpaper(for: phase, in: selection)
-                #expect(wallpaper.id == selection[phase])
+                #expect(wallpaper.id == selection[phase], "no silent fallback")
                 _ = try await store.apply(wallpaper)
-                #expect(try IndexEditor(data: Data(contentsOf: paths.index)).activeAssetIDs == [wallpaper.knownAssetID])
+                #expect(try IndexEditor(data: Data(contentsOf: paths.index)).activeAssetIDs == [ids[wallpaper]!])
                 #expect(await store.status().active == wallpaper)
             }
         }
+    }
+
+    @Test func catalogDefinitionsAreConsistent() {
+        for family in WallpaperFamily.allCases {
+            let own = Set(family.wallpapers.map(\.id))
+            #expect(Set(family.preset.keys) == Set(Phase.allCases))
+            #expect(own.isSuperset(of: family.preset.values), "\(family.rawValue) uses another set's wallpaper")
+        }
+        #expect(Set(Catalog.all.map(\.id)).count == Catalog.all.count)
+        #expect(Catalog.all.allSatisfy { UUID(uuidString: $0.knownAssetID) != nil })
     }
 
     @Test func sequoiaWithoutEveryDownloadSaysWhichIsMissing() async throws {
@@ -213,6 +231,34 @@ import Testing
         #expect(await store.status().problem == .unsupportedLayout)
         #expect(try Data(contentsOf: paths.index) == original)
         #expect(restarter.count == 0)
+    }
+
+    /// Most of the file is familiar and one place isn't. Nothing may change, not even the familiar part.
+    @Test(arguments: ["renamed", "missing", "list", "type", "typeless"])
+    func partlyUnfamiliarFilesAreRefusedWhole(kind: String) async throws {
+        var plist = try sample()
+        let entry = try entry(.evening)
+        let space: [String: Any] = switch kind {
+        case "renamed": ["Combined": entry, "Type": "linked"]
+        case "missing": ["Type": "linked"]
+        case "list": ["Wallpapers": [entry]]
+        case "type": ["Linked": entry, "Type": 3]
+        default: ["Combined": entry]
+        }
+        plist["Spaces"] = ["A": ["Default": space], "B": ["Default": ["Linked": entry, "Type": "linked"] as [String: Any]]]
+        try write(plist)
+        let original = try Data(contentsOf: paths.index)
+        let restarter = FakeRestarter()
+        let store = makeStore(restarter)
+        await #expect(throws: WallpaperError.unsupportedLayout) { try await store.apply(Phase.day.tahoe) }
+        #expect(await store.status().problem == .unsupportedLayout)
+        #expect(try Data(contentsOf: paths.index) == original)
+        #expect(restarter.count == 0)
+        #expect(!FileManager.default.fileExists(atPath: paths.backup.path))
+    }
+
+    @Test func testsStayOutOfTheAppsLog() {
+        #expect(Log.subsystem == "com.Paarth.Walldrift.tests")
     }
 
     @Test func failedRestartRollsBack() async throws {

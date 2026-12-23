@@ -10,6 +10,8 @@ struct IndexEditor {
     private static let provider = "com.apple.wallpaper.choice.aerials"
     private static let desktopKeys: Set<String> = ["Linked", "Desktop"]
 
+    /// Fields found only inside a stored wallpaper.
+    private static let entryKeys: Set<String> = ["Content", "Choices", "Provider", "Configuration", "LastSet", "LastUse"]
     private static let sections = ["AllSpacesAndDisplays", "SystemDefault", "Spaces", "Displays"]
 
     private var root: [String: Any]
@@ -42,10 +44,11 @@ struct IndexEditor {
     }
 
     private mutating func visit(_ node: [String: Any], newAsset: (configuration: Data, date: Date)?) throws -> [String: Any] {
+        try Self.checkContainer(node)
         var node = node
         for (key, value) in node where key != "Idle" {
             guard let child = value as? [String: Any] else {
-                if Self.desktopKeys.contains(key) { throw WallpaperError.unsupportedLayout }
+                if Self.desktopKeys.contains(key) || Self.holdsWallpaper(value) { throw WallpaperError.unsupportedLayout }
                 continue
             }
             node[key] = Self.desktopKeys.contains(key)
@@ -53,6 +56,23 @@ struct IndexEditor {
                 : try visit(child, newAsset: newAsset)
         }
         return node
+    }
+
+    /// Refuses the whole file when a wallpaper is somewhere unexpected or missing from where it
+    /// should be. Skipping it would change some displays or Spaces and not others.
+    private static func checkContainer(_ node: [String: Any]) throws {
+        // Reaching a wallpaper's own fields here means its key is no longer "Linked" or "Desktop".
+        guard entryKeys.isDisjoint(with: node.keys) else { throw WallpaperError.unsupportedLayout }
+        guard let type = node["Type"] else { return }
+        guard let type = type as? String, node["Linked"] != nil || node["Desktop"] != nil || node["Idle"] != nil,
+              type != "linked" || node["Linked"] != nil
+        else { throw WallpaperError.unsupportedLayout }
+    }
+
+    private static func holdsWallpaper(_ value: Any) -> Bool {
+        if let list = value as? [Any] { return list.contains(where: holdsWallpaper) }
+        guard let node = value as? [String: Any] else { return false }
+        return !entryKeys.isDisjoint(with: node.keys) || node.values.contains(where: holdsWallpaper)
     }
 
     private mutating func edit(_ entry: [String: Any], newAsset: (configuration: Data, date: Date)?) throws -> [String: Any] {
