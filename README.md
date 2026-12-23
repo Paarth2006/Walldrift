@@ -64,7 +64,7 @@ It's a tiny app for a tiny feeling. But I look at this screen all day, and I'd l
 
 ## ⬇️ Download
 
-**[Get Walldrift 1.0](https://github.com/Paarth2006/Walldrift/releases/tag/v1.0)**. It's free, and needs an Apple silicon Mac with macOS 27.3 or later.
+**[Get Walldrift 1.1](https://github.com/Paarth2006/Walldrift/releases/latest)**. It's free, and needs an Apple silicon Mac with macOS 27.3 or later.
 
 It isn't notarized by Apple, so macOS blocks it the first time. Open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**. The release page has the full steps.
 
