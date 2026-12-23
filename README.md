@@ -64,7 +64,7 @@ It's a tiny app for a tiny feeling. But I look at this screen all day, and I'd l
 
 ## ⬇️ Download
 
-**[Get Walldrift 1.0 beta 2](https://github.com/Paarth2006/Walldrift/releases/tag/v1.0-beta.2)**. It's free, and needs an Apple silicon Mac with macOS 27.3 or later.
+**[Get Walldrift 1.0](https://github.com/Paarth2006/Walldrift/releases/tag/v1.0)**. It's free, and needs an Apple silicon Mac with macOS 27.3 or later.
 
 It isn't notarized by Apple, so macOS blocks it the first time. Open it once, then go to **System Settings > Privacy & Security** and click **Open Anyway**. The release page has the full steps.
 
@@ -135,12 +135,12 @@ The code that restarts a real system process lives only in the app. The core pac
 cd Walldrift/WalldriftCore && swift test
 ```
 
-## ✅ Tested, and not yet
+## ✅ Tested
 
 - **Unit tests:** 45 tests cover sun times, daylight saving, schedules, pausing, backups, damaged files and rollback, using temporary folders.
 - **Real switching:** tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
 - **The app itself:** in the same virtual machine, the menu, city search, notifications and Safe Test worked, and Evening became Night by itself at the scheduled time.
-- **Not yet:** several displays or Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real.
+- **Everyday use:** on my own Mac, I checked several displays and Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real. The Sequoia set hasn't been tried yet.
 
 A future macOS update could change how wallpapers are stored. Walldrift should then refuse to make changes rather than guess.
 
