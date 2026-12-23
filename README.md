@@ -151,7 +151,8 @@ cd Walldrift/WalldriftCore && swift test
 - **Unit tests:** 91 tests cover sun times, daylight saving, polar seasons, schedules, retries, bursts of wake events, interrupted switches, backups, damaged files and rollback. They use temporary folders, a fake wallpaper process and a fake clock.
 - **Real switching:** an earlier version was tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
 - **The app itself:** in the same virtual machine, the menu, city search, notifications and Safe Test worked, and Evening became Night by itself at the scheduled time.
-- **Everyday use:** with version 1.0 on my own Mac, I checked several displays and Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real. The Sequoia set hasn't been tried yet.
+- **Everyday use:** with version 1.0 on my own Mac, I checked several displays and Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real. With version 1.1, I switched to Tahoe Night and back to Day, about two seconds each.
+- **Not checked yet:** the Sequoia set, the first launch on another Mac, and current location and waking from sleep with version 1.1.
 
 A future macOS update could change how wallpapers are stored. Walldrift checks the layout before every change and refuses to write if it doesn't recognise it.
 

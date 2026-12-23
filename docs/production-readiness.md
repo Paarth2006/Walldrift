@@ -39,8 +39,8 @@ Found by attacking 1.1 with hostile tests. All three were resolved in commit `de
 
 ## Still to check by hand
 
-- [ ] A real switch with 1.1, including the first one after updating from 1.0
+- [x] A real switch with 1.1, including the first one after updating from 1.0: Tahoe Night and Day on 23 December 2026, macOS 27.3.1. The 1.0 backup was kept and got its checksum.
 - [ ] All three Sequoia wallpapers (their IDs match Apple's list on macOS 27.3.1)
-- [ ] Current location under the hardened runtime
-- [ ] Sleep, wake and restart with 1.1
-- [ ] First launch on another Mac, through **Open Anyway**
+- [ ] Current location under the hardened runtime (worked in 1.0, without it)
+- [ ] Sleep, wake and restart with 1.1 (worked in 1.0)
+- [ ] First launch of the unnotarized app on another Mac, through **Open Anyway**
