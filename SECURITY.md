@@ -6,7 +6,9 @@ Only the [latest release](https://github.com/Paarth2006/Walldrift/releases/lates
 
 ## Report a vulnerability
 
-Please don't open a public issue. Email me at the address on [my GitHub profile](https://github.com/Paarth2006), which you can see when you're signed in to GitHub, and put "Walldrift security" in the subject.
+Please don't open a public issue. [Report it privately on GitHub](https://github.com/Paarth2006/Walldrift/security/advisories/new) instead. Only you and I can see the report, and we can talk about it there.
+
+If that doesn't work, email me at the address on [my GitHub profile](https://github.com/Paarth2006), which you can see when you're signed in to GitHub.
 
 It helps to include:
 
