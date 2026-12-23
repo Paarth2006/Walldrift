@@ -96,7 +96,10 @@ Each switch goes through the same steps:
 1. **Check.** The video must be downloaded and the settings file must look familiar. If not, it stops before touching anything.
 2. **Back up.** The first switch saves your original settings.
 3. **Switch.** It edits your wallpaper settings and restarts your own `WallpaperAgent` process.
-4. **Verify.** If macOS rejected the change, it puts the previous settings back and turns automatic switching off.
+4. **Verify.** If macOS rejected the change, it puts the previous settings back.
+5. **Back off.** It waits 15 minutes, then an hour, before trying again. After three failures in a row it stops until you click **Try Again**, so your desktop never flickers in a loop.
+
+The backup has a SHA-256 checksum. If the backup is ever damaged, changed or missing, Walldrift stops switching and tells you. New settings are flushed to disk and read back before they replace the old file in one step, and a switch cut short by a crash is finished at the next launch.
 
 It never asks for an administrator password. All Spaces and displays get the same wallpaper, and a separately chosen screen saver is left alone.
 
@@ -104,7 +107,8 @@ It never asks for an administrator password. All Spaces and displays get the sam
 <summary>Files it touches</summary>
 
 - Your wallpaper settings: `~/Library/Application Support/com.apple.wallpaper/Store/Index.plist`
-- Its backup: `~/Library/Application Support/Walldrift/Index.backup.plist`
+- Its backup and checksum: `Index.backup.plist` and `Index.backup.sha256` in `~/Library/Application Support/Walldrift`
+- `Switch.journal.plist` in the same folder, only while a switch is running
 
 City search and place names use Apple Maps. Everything else stays on your Mac.
 
@@ -115,7 +119,8 @@ City search and place names use Apple Maps. Everything else stays on your Mac.
 ```text
 Walldrift/                    The app (SwiftUI)
 ├── WalldriftApp.swift        Menu bar and Settings scenes
-├── AppModel.swift            State, timers, wake and day-change handling
+├── AppModel.swift            Connects the engine to the interface
+├── SystemServices.swift      Wake and clock events, login item, notifications
 ├── MenuView.swift            The menu
 ├── SettingsView.swift        Schedule, Wallpapers and General tabs
 ├── LocationService.swift     Current location and city search
@@ -126,7 +131,13 @@ WalldriftCore/                The logic (Swift package, no UI)
 ├── Schedule.swift            Which wallpaper, and when
 ├── Catalog.swift             The wallpapers and sets
 ├── IndexEditor.swift         Careful edits to the settings file
-└── WallpaperStore.swift      Backup, switch, verify, roll back
+├── AssetLibrary.swift        Finds the wallpapers and spots unfinished downloads
+├── BackupVault.swift         The backup and its checksum
+├── WallpaperStore.swift      Back up, switch, verify, roll back, recover
+├── SwitchEngine.swift        One queue, one timer, one explicit state
+├── CircuitBreaker.swift      Limits retries
+├── Diagnostics.swift         Copy Debug Info
+└── System.swift              Clock, files and process, behind protocols
 ```
 
 The code that restarts a real system process lives only in the app. The core package can't reach it, so its tests can't touch your desktop.
@@ -137,12 +148,32 @@ cd Walldrift/WalldriftCore && swift test
 
 ## ✅ Tested
 
-- **Unit tests:** 45 tests cover sun times, daylight saving, schedules, pausing, backups, damaged files and rollback, using temporary folders.
-- **Real switching:** tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
+- **Unit tests:** 83 tests cover sun times, daylight saving, polar seasons, schedules, retries, bursts of wake events, interrupted switches, backups, damaged files and rollback. They use temporary folders, a fake wallpaper process and a fake clock.
+- **Real switching:** an earlier version was tested on macOS 27.3.1 in a virtual machine, because of the one rule above. All four Tahoe wallpapers switched in about two seconds each and stayed put. After a forced failure, Walldrift went back to the previous wallpaper. Restoring the backup brought the original back.
 - **The app itself:** in the same virtual machine, the menu, city search, notifications and Safe Test worked, and Evening became Night by itself at the scheduled time.
-- **Everyday use:** on my own Mac, I checked several displays and Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real. The Sequoia set hasn't been tried yet.
+- **Everyday use:** with version 1.0 on my own Mac, I checked several displays and Spaces, waking from sleep, starting at login after a restart, using the current location, and switching the Golden Gate set for real. The Sequoia set hasn't been tried yet.
 
-A future macOS update could change how wallpapers are stored. Walldrift should then refuse to make changes rather than guess.
+A future macOS update could change how wallpapers are stored. Walldrift checks the layout before every change and refuses to write if it doesn't recognise it.
+
+What still needs checking by hand is listed in [Production readiness](docs/production-readiness.md).
+
+## 🐞 Something wrong?
+
+Click **Copy Debug Info** in **Settings > General** and paste it into a [new issue](https://github.com/Paarth2006/Walldrift/issues). It leaves out your location and your name. For more detail, run:
+
+```bash
+log show --last 1d --info --predicate 'subsystem == "com.Paarth.Walldrift"'
+```
+
+## 📦 Signing and notarization
+
+The app is signed ad hoc, so macOS asks before opening it the first time. It already uses the hardened runtime, with location as its only entitlement. It can't be sandboxed, because it edits another app's settings file, so the Mac App Store isn't an option.
+
+To notarize it, you'd need a paid Apple Developer account, then:
+
+1. Set your team in Xcode, and archive with a **Developer ID Application** certificate.
+2. Send the archive with `xcrun notarytool submit --wait`.
+3. Run `xcrun stapler staple Walldrift.app`, then zip it.
 
 ## 👋 Saying goodbye
 
